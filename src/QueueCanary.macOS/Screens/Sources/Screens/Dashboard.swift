@@ -28,7 +28,7 @@ struct Dashboard: View {
             switch runner {
             case "macOS": return included && job.mac
             case "Self-hosted": return included && job.selfHosted
-            case "Hosted": return included && !job.selfHosted
+            case "Hosted": return included && job.hosted
             default: return included
             }
         }
@@ -51,26 +51,30 @@ struct Dashboard: View {
                 HStack {
                     Text("Runner capacity").font(.title.bold())
                     Spacer()
-                    ReplayControls(model: model)
+                    SessionControls(model: model)
                 }.padding(.horizontal, 22).padding(.top, 17)
                 HStack {
-                    Text("\(sample.owner)  ·  Estimated usage across owned repositories")
+                    Text(model.connection.live ? "\(sample.owner)  ·  Watched repos only  ·  Free reference limits" :
+                         "\(sample.owner)  ·  Estimated usage across owned repositories")
                     Spacer()
-                    Text(sample.playing ? "Updated now" : "Demo paused")
+                    Text(model.freshness)
                 }.font(.callout).foregroundStyle(.secondary).padding(.horizontal, 22).padding(.top, 4)
                 HStack(spacing: 22) {
-                    Capacity(title: "Hosted macOS", used: sample.macRunning, limit: sample.macLimit, tint: .orange)
+                    Capacity(title: "Hosted macOS", used: sample.macRunning, limit: sample.macLimit, tint: .orange, available: model.connection.personalAvailable)
                     Divider()
-                    Capacity(title: "All hosted", used: sample.hostedRunning, limit: sample.hostedLimit, tint: .blue)
+                    Capacity(title: "All hosted", used: sample.hostedRunning, limit: sample.hostedLimit, tint: .blue, available: model.connection.personalAvailable)
                     Divider()
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("\(sample.hostedQueued) queued").font(.title2.bold()).monospacedDigit()
+                        Text(model.connection.personalAvailable ? "\(sample.hostedQueued) queued" : "— queued").font(.title2.bold()).monospacedDigit()
                         Text("GitHub-hosted").font(.callout).foregroundStyle(.secondary)
                     }
                 }.frame(height: 54).padding(15)
                     .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
                     .padding(.horizontal, 21).padding(.vertical, 14)
-                Activity(model: model).padding(.horizontal, 22).padding(.bottom, 14)
+                Group {
+                    if model.connection.live { LiveProjects(model: model, scope: $scope) }
+                    else { Activity(model: model) }
+                }.padding(.horizontal, 22).padding(.bottom, 14)
                 Divider()
                 HStack {
                     Text(title).font(.title3.bold()).lineLimit(1)
@@ -125,12 +129,12 @@ struct Dashboard: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            CanaryTitle().padding(.horizontal, 18).padding(.vertical, 20)
+            CanaryTitle(live: model.connection.live).padding(.horizontal, 18).padding(.vertical, 20)
             List(selection: $scope) {
                 Section("Activity") {
                     Label("All jobs", systemImage: "square.grid.2x2").badge(model.jobs.count).tag("")
-                    ForEach(["Queued", "Running", "Completed"], id: \.self) { status in
-                        Label(status, systemImage: status == "Queued" ? "clock" : status == "Running" ? "play.circle" : "checkmark.circle")
+                    ForEach(model.connection.live ? ["Queued", "Running", "Waiting", "Completed"] : ["Queued", "Running", "Completed"], id: \.self) { status in
+                        Label(status, systemImage: status == "Queued" ? "clock" : status == "Running" ? "play.circle" : status == "Waiting" ? "hourglass" : "checkmark.circle")
                             .badge(model.jobs.filter { $0.status == status }.count).tag(status)
                     }
                 }
@@ -138,22 +142,24 @@ struct Dashboard: View {
                     ForEach(model.projects.filter { $0.owner == sample.owner && $0.watched }) { project in
                         projectItem(project)
                     }
-                    DisclosureGroup(isExpanded: $othersExpanded) {
-                        ForEach(model.projects.filter { !$0.watched && $0.running > 0 }) { project in
-                            projectItem(project)
+                    if !model.connection.live {
+                        DisclosureGroup(isExpanded: $othersExpanded) {
+                            ForEach(model.projects.filter { !$0.watched && $0.running > 0 }) { project in
+                                projectItem(project)
+                            }
+                            if !model.projects.contains(where: { !$0.watched && $0.running > 0 }) {
+                                Text("No active jobs").foregroundStyle(.secondary).font(.callout)
+                            }
+                        } label: {
+                            Label("Other repositories", systemImage: "folder")
+                                .badge(model.projects.filter { !$0.watched }.reduce(0) { $0 + Int($1.running) })
                         }
-                        if !model.projects.contains(where: { !$0.watched && $0.running > 0 }) {
-                            Text("No active jobs").foregroundStyle(.secondary).font(.callout)
-                        }
-                    } label: {
-                        Label("Other repositories", systemImage: "folder")
-                            .badge(model.projects.filter { !$0.watched }.reduce(0) { $0 + Int($1.running) })
                     }
                 }
-                ForEach(model.projects.filter { $0.owner != sample.owner }) { project in
+                ForEach(model.projects.filter { $0.owner != sample.owner && $0.watched }) { project in
                     Section(project.owner) {
                         projectItem(project)
-                        Label(project.stale ? "Stale · \(sample.staleSeconds)s ago" : "Partial coverage",
+                        Label(project.availability(sample),
                               systemImage: project.stale ? "exclamationmark.triangle" : "circle.lefthalf.filled")
                             .font(.callout).foregroundStyle(project.stale ? Color.orange : .secondary)
                             .help("Only \(project.name) is visible for this owner.")
@@ -164,7 +170,10 @@ struct Dashboard: View {
             Spacer(minLength: 0)
             Divider()
             HStack {
-                Label("Offline demo", systemImage: "play.rectangle").foregroundStyle(.secondary)
+                Button(model.connection.live ? "Switch to demo" : "Connect with gh",
+                       systemImage: model.connection.live ? "play.rectangle" : "network") {
+                    model.setLive(!model.connection.live)
+                }.buttonStyle(.borderless)
                 Spacer()
                 Button("Quit", action: model.quit).buttonStyle(.borderless).keyboardShortcut("q")
             }.padding(16)
@@ -183,10 +192,10 @@ struct Dashboard: View {
 
     private var jobTable: some View {
         Table(rows, selection: $selection, sortOrder: $sortOrder) {
-            TableColumn("Status", value: \.status) { job in
+            TableColumn("Status", value: \.result) { job in
                 HStack(spacing: 6) {
                     Image(systemName: job.symbol).foregroundStyle(job.tint)
-                    Text(job.status)
+                    Text(job.result).lineLimit(1)
                 }
             }.width(min: 92, ideal: 98, max: 108)
             TableColumn("Job", value: \.name) { job in
@@ -197,7 +206,7 @@ struct Dashboard: View {
                     Text(job.project).lineLimit(1).truncationMode(.middle)
                     if isStale(job) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                            .help("Last sample \(sample.staleSeconds)s ago")
+                            .help("Last sample \(job.frozen > 0 ? sample.second - job.frozen : sample.staleSeconds)s ago")
                     }
                 }.help(job.project)
             }.width(min: 130, ideal: 200)
@@ -205,7 +214,7 @@ struct Dashboard: View {
                 HStack(spacing: 5) {
                     Image(systemName: job.selfHosted ? "macmini" : job.mac ? "desktopcomputer" : "terminal")
                         .foregroundStyle(.secondary)
-                    Text(job.runnerTitle)
+                    Text(job.runnerTitle).lineLimit(1)
                 }.help(job.labels)
             }.width(min: 132, ideal: 162)
             TableColumn("Elapsed", value: \.elapsedOrder) { job in
@@ -215,7 +224,13 @@ struct Dashboard: View {
         .tableStyle(.inset(alternatesRowBackgrounds: true))
         .overlay {
             if rows.isEmpty {
-                ContentUnavailableView("No matching jobs", systemImage: "tray")
+                if model.connection.refreshing {
+                    ProgressView("Checking GitHub Actions…")
+                } else if !model.connection.issue.isEmpty {
+                    ContentUnavailableView("GitHub data unavailable", systemImage: "exclamationmark.triangle")
+                } else {
+                    ContentUnavailableView("No matching jobs", systemImage: "tray")
+                }
             }
         }
     }
@@ -224,20 +239,25 @@ struct Dashboard: View {
         if let job = rows.first(where: { $0.id == selection }) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    Text(job.name).bold()
-                    Text("·  \(job.workflow) #\(String(job.run))  ·  Attempt \(job.attempt)  ·  \(job.branch)")
+                    Text(job.name).bold().lineLimit(1).help(job.name)
+                    Text("·  \(job.workflow) #\(String(job.run))  ·  Attempt \(job.attempt)  ·  \(job.branch)").lineLimit(1).help("\(job.workflow) · \(job.branch)")
                     Spacer()
+                    if !job.url.isEmpty, let url = URL(string: job.url) {
+                        Button("Open on GitHub", systemImage: "arrow.up.right.square") {
+                            NSWorkspace.shared.open(url)
+                        }.keyboardShortcut(.return, modifiers: []).fixedSize()
+                    }
                     Button("Close details", systemImage: "xmark.circle.fill") { selection = nil }
                         .buttonStyle(.plain).labelStyle(.iconOnly)
                 }
-                Text("\(job.project)  ·  \(job.labels)  ·  \(job.status == "Queued" ? "Observed wait ≥" : job.status) \(job.duration(sample, stale: isStale(job)))")
-                    .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                Text("\(job.project)  ·  \(job.labels)  ·  \(job.status == "Queued" ? "Observed wait ≥" : job.result) \(job.duration(sample, stale: isStale(job)))")
+                    .font(.callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
             }.padding(.horizontal, 18).padding(.vertical, 12)
         } else {
             HStack {
-                Text("Select a job for workflow and runner details")
+                Text(model.connection.live ? "Active runs and recent completions · Select a job for details" : "Select a job for workflow and runner details")
                 Spacer()
-                Text("\(sample.waiting) queued across watched repositories")
+                Text(!model.connection.issue.isEmpty ? "Incomplete data" : model.connection.live && model.connection.updated == 0 ? model.freshness : "\(sample.waiting) queued across watched repositories")
             }.foregroundStyle(.secondary).font(.callout).padding(.horizontal, 18).padding(.vertical, 10)
         }
     }

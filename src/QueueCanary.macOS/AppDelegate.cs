@@ -9,7 +9,7 @@ namespace QueueCanary.Mac;
 [Register("AppDelegate")]
 public sealed partial class AppDelegate : NSApplicationDelegate
 {
-    private readonly DemoSession session = new();
+    private readonly MonitorSession session = new();
     private NSStatusItem status = null!;
     private NSPopover? popover;
     private NSObject? closeObserver;
@@ -43,14 +43,20 @@ public sealed partial class AppDelegate : NSApplicationDelegate
         button.ImagePosition = NSCellImagePosition.ImageLeading;
         button.Activated += TogglePopover;
         samples = Testing ? new CountedState(session.Sample) : session.Sample;
-        statusSubscription = samples.Subscribe(new MenuIndicator(button));
+        statusSubscription = samples.Subscribe(new MenuIndicator(button, session));
 
         if (Testing)
             _ = ExerciseHost();
         else
         {
+            if (NSProcessInfo.ProcessInfo.Arguments.Contains("--live")) session.SetLive(true);
             ShowDashboard();
-            timer = NSTimer.CreateScheduledTimer(TimeSpan.FromSeconds(1), _ => session.Pulse());
+            if (NSProcessInfo.ProcessInfo.Arguments.Contains("--live-smoke"))
+            {
+                _ = ExerciseLive();
+                return;
+            }
+            timer = NSTimer.CreateScheduledTimer(TimeSpan.FromSeconds(1), _ => session.Pulse(dashboard?.IsVisible == true || popover != null));
         }
     }
 
@@ -60,12 +66,18 @@ public sealed partial class AppDelegate : NSApplicationDelegate
         if (Testing) Environment.Exit(1);
     }
 
-    private sealed class MenuIndicator(NSStatusBarButton button) : IObserver<Snapshot>
+    private sealed class MenuIndicator(NSStatusBarButton button, MonitorSession session) : IObserver<Snapshot>
     {
         public void OnNext(Snapshot sample)
         {
-            button.Title = $" {sample.MacRunning}/{sample.MacLimit}";
-            button.ToolTip = $"QueueCanary · Demo · {sample.MacRunning} of {sample.MacLimit} Macs busy · {sample.Waiting} queued";
+            var state = session.Connection.Current;
+            button.Title = state.PersonalAvailable ? $" {sample.MacRunning}/{sample.MacLimit}" : " –";
+            if (!state.PersonalAvailable)
+            {
+                button.ToolTip = state.Issue.Length > 0 ? state.Issue : "QueueCanary · Waiting for GitHub";
+                return;
+            }
+            button.ToolTip = $"QueueCanary · {(state.Live ? "Watched" : "Demo")} · {sample.MacRunning} of {sample.MacLimit} Macs busy · {sample.Waiting} queued";
         }
         public void OnError(Exception error) => Console.Error.WriteLine(error);
         public void OnCompleted() { }
@@ -143,6 +155,7 @@ public sealed partial class AppDelegate : NSApplicationDelegate
     public override void WillTerminate(NSNotification notification)
     {
         timer?.Invalidate();
+        session.Stop();
         statusSubscription?.Dispose();
         popover?.Close();
         dashboard?.Close();

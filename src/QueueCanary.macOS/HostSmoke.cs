@@ -37,6 +37,43 @@ public sealed partial class AppDelegate
         Check(((CountedState)samples).Active == count + 1, $"expected {count + 1} subscriptions");
     }
 
+    private async Task ExerciseLive()
+    {
+        try
+        {
+            for (int i = 0; i < 600 && session.Connection.Current.Refreshing; i++) await Task.Delay(100);
+            var state = session.Connection.Current;
+            Check(state.Live && !state.Refreshing && state.Updated > 0 && state.Issue == "", "Live refresh " + state.Issue);
+            Check(session.History.Current.Count == 0, "No simulated history");
+            Check(session.Projects.Items.Count(p => p.Watched && p.Observed > 0) == 4, "Four live repositories");
+            Check(session.Jobs.Items.All(j => j.Url.StartsWith("https://github.com/")), "Live links");
+            await Task.Delay(700);
+            status.Button!.PerformClick(this);
+            await Task.Delay(900);
+            Check(popover?.Shown == true, "Live popover visible");
+            foreach (var project in session.Projects.Items)
+                Console.WriteLine($"{project.Name} {project.Running} running, {project.Queued} queued");
+            Console.WriteLine($"Mac status {status.Button.Title} · {session.Jobs.Items.Count} jobs");
+            popover!.Close();
+            session.Refresh();
+            for (int i = 0; i < 600 && session.Connection.Current.Refreshing; i++) await Task.Delay(100);
+            Check(session.Connection.Current.Updated > state.Updated && session.Connection.Current.Issue == "",
+                "Second live refresh " + session.Connection.Current.Issue);
+            Check(session.Jobs.Items.Select(j => j.Key).Distinct().Count() == session.Jobs.Items.Count, "Unique keys");
+            Console.WriteLine("PASS live refresh");
+            session.SetLive(false);
+            await Task.Delay(400);
+            Check(!session.Connection.Current.Live && session.Jobs.Items.All(j => j.Url == ""), "Return to demo");
+            Console.WriteLine("PASS QueueCanary live");
+            Environment.Exit(0);
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine("FAIL " + error);
+            Environment.Exit(1);
+        }
+    }
+
     private async Task ExerciseHost()
     {
         try

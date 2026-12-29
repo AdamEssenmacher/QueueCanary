@@ -1,6 +1,7 @@
 <Solution>
   <Project Path="src/QueueCanary.App/QueueCanary.App.csproj" />
   <Project Path="src/QueueCanary.Core/QueueCanary.Core.csproj" />
+  <Project Path="src/QueueCanary.GitHub/QueueCanary.GitHub.csproj" />
   <Project Path="src/QueueCanary.macOS/QueueCanary.macOS.csproj" />
   <Project Path="tests/QueueCanary.ReplayTests/QueueCanary.ReplayTests.csproj" />
 </Solution>

@@ -1,15 +1,16 @@
 namespace QueueCanary.Core;
 
-public enum JobStatus { Queued, Running, Completed }
-public enum Runner { Mac, Linux, SelfHostedMac, Unknown }
+public enum JobStatus { Queued, Running, Waiting, Completed }
+public enum Runner { Mac, Linux, Windows, SelfHosted, SelfHostedMac, Unknown }
 
 public sealed record Repository(string Id, string Owner, string Name, bool Watched = true);
 
 /// Times are in seconds relative to the session's epoch.
 public sealed record Job(string Id, Repository Project, string Name, string Workflow, string Branch,
-    int Run, int Attempt, Runner Runner, string Labels, JobStatus Status, int Since, int? End = null)
+    int Run, int Attempt, Runner Runner, string Labels, JobStatus Status, int Since, int? End = null,
+    long RunId = 0, string Url = "", string Conclusion = "", string RawStatus = "")
 {
-    public bool Hosted => Runner is Runner.Mac or Runner.Linux;
+    public bool Hosted => Runner is Runner.Mac or Runner.Linux or Runner.Windows;
 }
 
 public sealed record Usage(int Hosted, int Macs, int Queued, int MacQueued)

@@ -1,3 +1,4 @@
+using QueueCanary.GitHub;
 using QueueCanary.App;
 using QueueCanary.Core;
 
@@ -6,7 +7,7 @@ static void Check(bool condition, string description)
     if (!condition) throw new InvalidOperationException(description);
 }
 
-var session = new DemoSession();
+var session = new MonitorSession();
 var initial = session.Sample.Current;
 var selected = session.Jobs.Items.First();
 Check(selected.Since == -480 && selected.Status == "Queued", "Initial longest wait");
@@ -49,3 +50,20 @@ var external = job with { Id = "external", Project = Replay.Plugin };
 Check(Usage.ForOwner([job, job, selfHosted, external], Replay.Owner) == new Usage(1, 1, 0, 0),
     "Duplicate, self-hosted and external running jobs do not inflate totals");
 Console.WriteLine("PASS 60-second replay, owner isolation, stable keys, stale recovery and playback");
+
+await ActionsFixtures.Run();
+if (args.Contains("--live"))
+{
+    var feed = new ActionsFeed(new GitHubCli(), TimeProvider.System);
+    var watchlist = Replay.Projects.Where(p => p.Watched).Select(ProjectSample.Empty).ToArray();
+    var result = await feed.RefreshAsync(Replay.Owner, watchlist, CancellationToken.None);
+    foreach (var project in result)
+    {
+        Console.WriteLine($"{project.Project.Name} {project.Error} {project.Active.Length} active runs, {project.Jobs.Length} jobs, {project.Waiting.Length} waiting runs");
+        foreach (var liveJob in project.Jobs.Where(j => j.Status != JobStatus.Completed).Take(10))
+            Console.WriteLine($"{liveJob.Id} {liveJob.Status} {liveJob.Runner} {liveJob.Labels}");
+    }
+    Check(result.Length == 4 && result.All(p => p.Fresh), "All live reads succeeded");
+    Check(result.All(p => p.Jobs.All(j => j.Url.StartsWith("https://github.com/"))), "GitHub job links");
+    Console.WriteLine("PASS live GitHub CLI reads");
+}

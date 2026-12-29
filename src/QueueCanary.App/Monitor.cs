@@ -12,6 +12,10 @@ public interface IMonitor
     IOahuState<OahuList<Reading>> History { get; }
     IOahuKeyedList<JobRow> Jobs { get; }
     IOahuKeyedList<ProjectRow> Projects { get; }
+    IOahuState<Connection> Connection { get; }
+    void SetLive(bool live);
+    void Refresh();
+    void ToggleProject(string id);
     void Advance();
     void TogglePlayback();
     void Restart();
@@ -24,12 +28,12 @@ public sealed record Reading(int MinutesAgo, int Hosted, int Macs, int Queued, i
 public sealed record Snapshot(int Tick, int Second, bool Playing, string Owner, int MacRunning, int MacLimit,
     int HostedRunning, int HostedLimit, int HostedQueued, int MacQueued, int Waiting, int StaleSeconds);
 public sealed record ProjectRow(string Key, string Owner, string Name, bool Watched,
-    int Running, int Queued, bool Stale) : IOahuKeyed;
+    int Running, int Queued, bool Stale, int Observed = 0, string Error = "") : IOahuKeyed;
 public sealed record JobRow(string Key, string Repository, string Project, string Name, string Workflow,
     string Branch, int Run, int Attempt, string Status, string Labels, bool Mac, bool SelfHosted,
-    int Since, int End) : IOahuKeyed;
+    int Since, int End, bool Hosted, string Url, string Conclusion, string RawStatus, int Frozen) : IOahuKeyed;
 
-public sealed class DemoSession
+public sealed partial class MonitorSession
 {
     private readonly StateSource<Snapshot> sample;
     private readonly KeyedListSource<ProjectRow> projects = new();
@@ -39,22 +43,24 @@ public sealed class DemoSession
     public IOahuState<Snapshot> Sample => sample;
     public IOahuKeyedList<ProjectRow> Projects => projects;
     public IOahuKeyedList<JobRow> Jobs => jobs;
-    public IOahuState<OahuList<Reading>> History { get; } =
-        new StateSource<OahuList<Reading>>(Replay.History().ToOahuList());
+    private readonly StateSource<OahuList<Reading>> history = new(Replay.History().ToOahuList());
+    public IOahuState<OahuList<Reading>> History => history;
 
-    public DemoSession() => sample = new(Frame(0, 0, true));
+    public MonitorSession() => sample = new(Frame(0, 0, true));
 
     public void Navigate(string repository) => destination.Set(new(destination.Current.Sequence + 1, repository));
     public void TogglePlayback() => sample.Set(sample.Current with { Playing = !sample.Current.Playing });
     public void Restart() => Seek(0);
     public void Advance() => Seek(Replay.Next(sample.Current.Second));
-    public void Pulse()
+    public void Pulse(bool visible = true)
     {
+        if (connection.Current.Live) { LivePulse(visible); return; }
         if (sample.Current.Playing) Seek((sample.Current.Second + 1) % 60);
     }
 
     private void Seek(int second)
     {
+        if (connection.Current.Live) return;
         var previous = sample.Current;
         // Reconcile keyed collections only on transitions. Other ticks update elapsed time alone.
         if (Replay.Next(previous.Second) != Replay.Next(second) || second == 0)
@@ -69,9 +75,7 @@ public sealed class DemoSession
         var rows = Replay.At(second).OrderBy(j => j.Status).ThenBy(j => j.Since).ToArray();
         var usage = Usage.ForOwner(rows, Replay.Owner);
         int stale = Replay.StaleSeconds(second);
-        jobs.Reconcile(rows.Select(j => new JobRow(j.Id, j.Project.Id, j.Project.Name, j.Name, j.Workflow,
-            j.Branch, j.Run, j.Attempt, j.Status.ToString(), j.Labels, j.Runner is Runner.Mac or Runner.SelfHostedMac,
-            j.Runner == Runner.SelfHostedMac, j.Since, j.End ?? -1)));
+        jobs.Reconcile(rows.Select(j => ToRow(j)));
         projects.Reconcile(Replay.Projects.Select(p => new ProjectRow(p.Id, p.Owner, p.Name, p.Watched,
             rows.Count(j => j.Project == p && j.Status == JobStatus.Running),
             rows.Count(j => j.Project == p && j.Status == JobStatus.Queued), p == Replay.Plugin && stale > 0)));
@@ -80,7 +84,7 @@ public sealed class DemoSession
     }
 }
 
-public sealed class MonitorViewModel(DemoSession session, IOahuState<Snapshot> sample, bool expanded,
+public sealed class MonitorViewModel(MonitorSession session, IOahuState<Snapshot> sample, bool expanded,
     Action show, Action quit) : IMonitor
 {
     public IOahuState<Snapshot> Sample => sample;
@@ -89,6 +93,10 @@ public sealed class MonitorViewModel(DemoSession session, IOahuState<Snapshot> s
     public IOahuState<OahuList<Reading>> History => session.History;
     public IOahuKeyedList<JobRow> Jobs => session.Jobs;
     public IOahuKeyedList<ProjectRow> Projects => session.Projects;
+    public IOahuState<Connection> Connection => session.Connection;
+    public void SetLive(bool live) => session.SetLive(live);
+    public void ToggleProject(string id) => session.ToggleProject(id);
+    public void Refresh() => session.Refresh();
     public void Advance() => session.Advance();
     public void TogglePlayback() => session.TogglePlayback();
     public void Restart() => session.Restart();

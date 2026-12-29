@@ -3,8 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 command=${1:-build}
 case "$command" in
-    build|run|smoke|prepare|host-smoke) ;;
-    *) echo 'Usage: scripts/mac.sh [prepare|build|run|smoke|host-smoke]' >&2; exit 2 ;;
+    build|run|live|live-smoke|smoke|prepare|host-smoke) ;;
+    *) echo 'Usage: scripts/mac.sh [prepare|build|run|live|live-smoke|smoke|host-smoke]' >&2; exit 2 ;;
 esac
 oahu="$PWD/external/oahu"
 runtime="$PWD/artifacts/runtime"
@@ -44,6 +44,14 @@ dotnet build "$project" -c "$config"
 app="$project/bin/$config/net11.0-macos/osx-arm64/QueueCanary.app"
 codesign --verify --deep --strict "$app"
 case "$command" in
+    live) open -n "$app" --args --live ;;
+    live-smoke)
+        log=artifacts/live-smoke.log
+        SMOKE_TIMEOUT_SECONDS=140 bash "$oahu/tests/macos/run-smoke.sh" "$app" 'PASS QueueCanary live' --live --live-smoke | tee "$log"
+        for surface in dashboard popover; do
+            grep -q "^Swift live $surface " "$log" || { echo "Missing live $surface" >&2; exit 1; }
+        done
+        ;;
     run) open "$app" ;;
     smoke)
         log=artifacts/host-smoke.log

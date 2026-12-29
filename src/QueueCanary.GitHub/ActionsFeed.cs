@@ -1,0 +1,183 @@
+using System.Text.Json;
+using QueueCanary.Core;
+
+namespace QueueCanary.GitHub;
+
+public sealed record Workflow(long Id, int Attempt, int Number, string Name, string Branch, string Status);
+public sealed record WaitingRun(Workflow Run, string Url);
+public sealed record ProjectSample(Repository Project, int Observed, Job[] Jobs, Workflow[] Active,
+    WaitingRun[] Waiting, string Error = "", int CheckedWaits = 0)
+{
+    public bool Fresh => Error.Length == 0;
+    public static ProjectSample Empty(Repository project) => new(project, 0, [], [], [], "Connecting");
+}
+
+public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
+{
+    private int Now => checked((int)clock.GetUtcNow().ToUnixTimeSeconds());
+
+    public async Task<ProjectSample[]> RefreshAsync(string owner, ProjectSample[] previous, CancellationToken token)
+    {
+        try
+        {
+            var user = await api.GetAsync("user", token);
+            if (!string.Equals(Text(user, "login"), owner, StringComparison.OrdinalIgnoreCase))
+                throw new FeedException($"Switch gh to {owner}");
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            return previous.Select(p => p with { Error = Failure(e) }).ToArray();
+        }
+
+        var results = new ProjectSample[previous.Length];
+        await Parallel.ForEachAsync(Enumerable.Range(0, previous.Length),
+            new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = token }, async (i, ct) =>
+            {
+                var prior = previous[i];
+                try { results[i] = await Fetch(prior, ct); }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    // Commit complete repositories only. An unavailable page never becomes a fresh zero.
+                    results[i] = prior with { Error = Failure(e) };
+                }
+            });
+        return results;
+    }
+
+    private static string Failure(Exception error) => error is FeedException ? error.Message : "Invalid GitHub response";
+    private static string Text(JsonElement item, string name) =>
+        item.TryGetProperty(name, out var value) ? value.GetString() ?? "" : "";
+
+    private async Task<ProjectSample> Fetch(ProjectSample prior, CancellationToken token)
+    {
+        var project = prior.Project;
+        var path = $"repos/{project.Owner}/{project.Id}/actions/runs";
+        var active = new Dictionary<(long, int), Workflow>();
+        bool checkWaits = prior.CheckedWaits == 0 || Now - prior.CheckedWaits >= 120;
+        string[] filters = checkWaits ? ["queued", "in_progress", "waiting", "pending", "requested"]
+                                      : ["queued", "in_progress"];
+        foreach (string status in filters)
+        {
+            var list = await Pages($"{path}?status={status}&", "workflow_runs", token);
+            foreach (var run in list.Select(ReadRun)) active[(run.Id, run.Attempt)] = run;
+        }
+
+        // Include the newest completed run even on a quiet repository. Never use a
+        // recent-only window to estimate how many jobs are currently active.
+        var recent = await api.GetAsync($"{path}?per_page=10", token);
+        var runs = recent.GetProperty("workflow_runs").EnumerateArray().Select(ReadRun).ToArray();
+        var completed = runs.FirstOrDefault(r => r.Status == "completed");
+        foreach (var run in runs)
+        {
+            if (run.Status == "completed") active.Remove((run.Id, run.Attempt));
+            else active[(run.Id, run.Attempt)] = run;
+        }
+
+        // Re-read disappearing attempts once. A newer rerun can have the same run ID.
+        var targets = new Dictionary<(long, int), Workflow>(active);
+        if (completed != null) targets[(completed.Id, completed.Attempt)] = completed;
+        foreach (var run in prior.Active)
+        {
+            var key = (run.Id, run.Attempt);
+            if (targets.ContainsKey(key)) continue;
+            var latest = runs.FirstOrDefault(r => (r.Id, r.Attempt) == key)
+                ?? ReadRun(await api.GetAsync($"{path}/{run.Id}/attempts/{run.Attempt}", token));
+            targets[key] = latest;
+            if (latest.Status != "completed") active[key] = latest;
+        }
+
+        var jobs = new Dictionary<string, Job>();
+        var waiting = new List<WaitingRun>();
+        var previous = prior.Jobs.ToDictionary(j => j.Id);
+        foreach (var (key, run) in targets)
+        {
+            string address = $"https://github.com/{project.Owner}/{project.Id}/actions/runs/{run.Id}";
+            var previousJobs = prior.Jobs.Where(j => j.RunId == run.Id && j.Attempt == run.Attempt).ToArray();
+            if (run.Status == "completed" && previousJobs.Length > 0 &&
+                previousJobs.All(j => j.Status == JobStatus.Completed) &&
+                !prior.Active.Any(a => (a.Id, a.Attempt) == key))
+            {
+                foreach (var job in previousJobs) jobs[job.Id] = job;
+                continue;
+            }
+            var items = await Pages($"{path}/{run.Id}/attempts/{run.Attempt}/jobs?", "jobs", token);
+            int observed = Now;
+            if (run.Status != "completed" && items.Count == 0)
+                waiting.Add(new(run, $"{address}/attempts/{run.Attempt}"));
+            foreach (var item in items)
+            {
+                long jobId = item.GetProperty("id").GetInt64();
+                string id = $"{project.Owner}/{project.Id}/{run.Id}/{run.Attempt}/{jobId}";
+                var status = Text(item, "status") switch
+                {
+                    "in_progress" => JobStatus.Running,
+                    "queued" => JobStatus.Queued,
+                    "completed" => JobStatus.Completed,
+                    _ => JobStatus.Waiting
+                };
+                if (run.Status == "completed" && status != JobStatus.Completed)
+                    throw new FeedException("Run changing · retrying");
+                var labels = item.GetProperty("labels").EnumerateArray().Select(x => x.GetString() ?? "").ToArray();
+                int? end = status == JobStatus.Completed ? Timestamp(item, "completed_at") ?? observed : null;
+                int since = observed;
+                if (status is JobStatus.Running or JobStatus.Completed)
+                    since = Timestamp(item, "started_at") ?? end ?? observed;
+                else if (prior.Fresh && observed - prior.Observed <= 165 &&
+                         previous.TryGetValue(id, out var old) && old.Status == status)
+                    since = old.Since;
+                jobs[id] = new Job(id, project, Text(item, "name"), run.Name, run.Branch, run.Number, run.Attempt,
+                    Classify(labels), string.Join(", ", labels), status, since, end, run.Id,
+                    $"{address}/job/{jobId}", Text(item, "conclusion"), Text(item, "status"));
+            }
+        }
+        return new(project, Now, jobs.Values.ToArray(), active.Values.ToArray(), waiting.ToArray(),
+            CheckedWaits: checkWaits ? Now : prior.CheckedWaits);
+    }
+
+    private async Task<List<JsonElement>> Pages(string prefix, string field, CancellationToken token)
+    {
+        var result = new List<JsonElement>();
+        for (int page = 1; page <= 10; page++)
+        {
+            var json = await api.GetAsync($"{prefix}per_page=100&page={page}", token);
+            int count = json.GetProperty("total_count").GetInt32();
+            var values = json.GetProperty(field);
+            result.AddRange(values.EnumerateArray());
+            if (result.Count == count && count < 1000)
+            {
+                if (result.Select(x => x.GetProperty("id").GetInt64()).Distinct().Count() != count)
+                    throw new FeedException("Page changed · retrying");
+                return result;
+            }
+            if (result.Count > count) break;
+            if (values.GetArrayLength() < 100) break;
+        }
+        throw new FeedException("Incomplete pagination");
+    }
+
+    private static int? Timestamp(JsonElement item, string field) =>
+        item.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String &&
+        value.TryGetDateTimeOffset(out var timestamp) ? checked((int)timestamp.ToUnixTimeSeconds()) : null;
+
+    private static Workflow ReadRun(JsonElement item) => new(item.GetProperty("id").GetInt64(),
+        item.GetProperty("run_attempt").GetInt32(), item.GetProperty("run_number").GetInt32(),
+        Text(item, "name"), Text(item, "head_branch"), item.GetProperty("status").GetString()!);
+
+    public static Runner Classify(string[] labels)
+    {
+        var images = labels.Select(x => x.ToLowerInvariant()).ToArray();
+        if (images.Contains("self-hosted"))
+            return images.Any(x => x.StartsWith("macos") || x.StartsWith("xcode-"))
+                ? Runner.SelfHostedMac : Runner.SelfHosted;
+        if (images.Length != 1) return Runner.Unknown;
+        return images[0] switch
+        {
+            "xcode-27" or "macos-latest" or "macos-13" or "macos-14" or "macos-15" or "macos-26"
+                or "macos-15-intel" or "macos-26-intel" => Runner.Mac,
+            "ubuntu-latest" or "ubuntu-22.04" or "ubuntu-24.04" or "ubuntu-24.04-arm"
+                or "ubuntu-22.04-arm" => Runner.Linux,
+            "windows-latest" or "windows-2022" or "windows-2025" => Runner.Windows,
+            _ => Runner.Unknown
+        };
+    }
+}

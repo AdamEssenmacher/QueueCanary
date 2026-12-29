@@ -10,6 +10,12 @@ struct MonitorScreen: View {
             else { CanaryPopover(model: model) }
         }
         .background(Color(nsColor: .windowBackgroundColor))
+        .onChange(of: model.connection.updated, initial: true) { _, updated in
+            guard ProcessInfo.processInfo.arguments.contains("--live-smoke"), updated > 0 else { return }
+            let expanded = model.expanded
+            print("Swift live \(expanded ? "dashboard" : "popover") \(model.jobs.count) jobs")
+            fflush(stdout)
+        }
         .onChange(of: model.sample.tick, initial: true) { _, tick in
             guard smoke else { return }
             print("Swift \(model.expanded ? "dashboard" : "popover") \(tick)")
@@ -28,7 +34,7 @@ extension JobRow {
     var elapsedOrder: Int32 { -since }
 
     func elapsed(_ sample: Snapshot, stale: Bool) -> Int32 {
-        let now = end >= 0 ? end : sample.second - (stale ? sample.staleSeconds : 0)
+        let now = end >= 0 ? end : frozen > 0 ? frozen : sample.second - (stale ? sample.staleSeconds : 0)
         return max(0, now - since)
     }
 
@@ -37,19 +43,37 @@ extension JobRow {
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 
-    var runnerTitle: String { selfHosted ? "Self-hosted Mac" : labels }
-    var tint: Color { status == "Queued" ? .orange : status == "Running" ? .blue : .green }
-    var symbol: String { status == "Queued" ? "clock" : status == "Running" ? "play.circle.fill" : "checkmark.circle.fill" }
+    var runnerTitle: String {
+        if selfHosted { return mac ? "Self-hosted Mac" : "Self-hosted" }
+        return labels.isEmpty ? "Unassigned" : labels
+    }
+    var result: String {
+        if status == "Completed" && !conclusion.isEmpty { return conclusion.capitalized }
+        if status == "Waiting" && !rawStatus.isEmpty { return rawStatus.capitalized }
+        return status
+    }
+    var tint: Color {
+        if conclusion == "failure" || conclusion == "timed_out" { return .red }
+        if status == "Waiting" || (!conclusion.isEmpty && conclusion != "success") { return .secondary }
+        return status == "Queued" ? .orange : status == "Running" ? .blue : .green
+    }
+    var symbol: String {
+        if conclusion == "failure" || conclusion == "timed_out" { return "xmark.circle.fill" }
+        if status == "Waiting" { return "hourglass" }
+        if !conclusion.isEmpty && conclusion != "success" { return "minus.circle" }
+        return status == "Queued" ? "clock" : status == "Running" ? "play.circle.fill" : "checkmark.circle.fill"
+    }
 }
 
 struct CanaryTitle: View {
+    let live: Bool
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "bird.fill").font(.title2).foregroundStyle(.orange)
             Text("QueueCanary").font(.title3.bold())
-            Text("DEMO").font(.caption2.bold()).tracking(0.6)
+            Text(live ? "LIVE" : "DEMO").font(.caption2.bold()).tracking(0.6)
                 .padding(.horizontal, 6).padding(.vertical, 3)
-                .background(.orange.opacity(0.17), in: Capsule())
+                .background((live ? Color.green : Color.orange).opacity(0.17), in: Capsule())
         }
     }
 }
@@ -80,26 +104,27 @@ struct Capacity: View {
     let limit: Int32
     let tint: Color
     var compact = false
+    var available = true
 
     var body: some View {
         VStack(spacing: compact ? 5 : 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text(title).font(.headline)
                 Spacer()
-                Text("\(used) / \(limit)").monospacedDigit()
+                Text(available ? "\(used) / \(limit)" : "—").monospacedDigit()
                     .font(compact ? .body.bold() : .title2.bold())
             }
             HStack(spacing: 3) {
                 ForEach(0..<Int(limit), id: \.self) { slot in
                     RoundedRectangle(cornerRadius: 3)
-                        .fill(slot < used ? tint : Color.secondary.opacity(0.17))
+                        .fill(available && slot < used ? tint : Color.secondary.opacity(0.17))
                 }
             }
             .frame(height: compact ? 7 : 10)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
-        .accessibilityValue("\(used) of \(limit) running")
+        .accessibilityValue(available ? "\(used) of \(limit) running" : "Unknown")
     }
 }
 
@@ -114,36 +139,44 @@ struct ProjectIcon: View {
 struct CanaryPopover: View {
     let model: Monitor
     private var sample: Snapshot { model.sample }
-    private var oldest: JobRow? { model.jobs.filter { $0.status == "Queued" }.min { $0.since < $1.since } }
+    private var oldest: JobRow? { model.jobs.filter { $0.status == "Queued" && $0.frozen == 0 }.min { $0.since < $1.since } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack {
-                CanaryTitle()
+                CanaryTitle(live: model.connection.live)
                 Spacer()
-                Text("\(sample.waiting) queued").foregroundStyle(.secondary)
+                Text(!model.connection.issue.isEmpty ? "Incomplete" : model.connection.live && model.connection.updated == 0 ? model.freshness : "\(sample.waiting) queued")
+                    .foregroundStyle(.secondary)
             }
-            if let job = oldest {
+            if !model.connection.issue.isEmpty {
+                Label(model.connection.issue, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).lineLimit(2)
+            } else if let job = oldest {
                 Button { model.openDashboard(job.repository) } label: {
                     HStack {
                         Image(systemName: "clock").font(.title).foregroundStyle(.orange)
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Waiting at least \(job.duration(sample))").font(.title3.bold()).monospacedDigit()
-                            Text("\(job.project) · \(job.name) · \(job.runnerTitle)").font(.callout)
+                            Text("\(job.project) · \(job.name) · \(job.runnerTitle)").font(.callout).lineLimit(1).truncationMode(.middle)
                         }
                         Spacer()
                         Image(systemName: "chevron.right").foregroundStyle(.secondary)
                     }
                     .padding(12).background(.orange.opacity(0.11), in: RoundedRectangle(cornerRadius: 10))
                 }.buttonStyle(.plain)
+            } else if model.connection.live {
+                Label(model.connection.updated == 0 ? "Checking GitHub Actions…" :
+                      model.connection.waiting.isEmpty ? "No queued jobs observed" :
+                      "\(model.connection.waiting.count) workflows without jobs", systemImage: "clock")
+                    .font(.headline).padding(.vertical, 12)
             }
             HStack {
                 Text(sample.owner).font(.headline)
                 Spacer()
-                Text("Estimated · \(sample.playing ? "now" : "paused")").foregroundStyle(.secondary)
+                Text(model.connection.live ? "Watched · \(model.freshness)" : "Estimated · \(model.freshness)").foregroundStyle(.secondary)
             }
-            Capacity(title: "Hosted macOS", used: sample.macRunning, limit: sample.macLimit, tint: .orange, compact: true)
-            Capacity(title: "All hosted", used: sample.hostedRunning, limit: sample.hostedLimit, tint: .blue, compact: true)
+            Capacity(title: "Hosted macOS", used: sample.macRunning, limit: sample.macLimit, tint: .orange, compact: true, available: model.connection.personalAvailable)
+            Capacity(title: "All hosted", used: sample.hostedRunning, limit: sample.hostedLimit, tint: .blue, compact: true, available: model.connection.personalAvailable)
             Divider()
             VStack(spacing: 6) {
                 HStack {
@@ -155,12 +188,12 @@ struct CanaryPopover: View {
                 ForEach(model.projects.filter { $0.owner == sample.owner && ($0.watched || $0.running > 0) }) { project in
                     projectButton(project)
                 }
-                ForEach(model.projects.filter { $0.owner != sample.owner }) { project in
+                ForEach(model.projects.filter { $0.owner != sample.owner && $0.watched }) { project in
                     Divider().padding(.vertical, 2)
                     HStack {
                         Text(project.owner).font(.headline)
                         Spacer()
-                        Text(project.stale ? "Partial · stale \(sample.staleSeconds)s" : "Partial coverage")
+                        Text(project.availability(sample))
                             .foregroundStyle(project.stale ? Color.orange : .secondary)
                     }
                     projectButton(project)
@@ -169,7 +202,7 @@ struct CanaryPopover: View {
             Spacer(minLength: 0)
             Divider()
             HStack {
-                ReplayControls(model: model)
+                SessionControls(model: model)
                 Spacer()
                 Button("Quit", action: model.quit).keyboardShortcut("q")
                 Button("Dashboard") { model.openDashboard("") }.buttonStyle(.borderedProminent)
@@ -184,8 +217,8 @@ struct CanaryPopover: View {
                 ProjectIcon(project: project).foregroundStyle(.secondary)
                 Text(project.watched ? project.name : "Other repositories").lineLimit(1)
                 Spacer()
-                Text("\(project.running)").frame(width: 54)
-                Text("\(project.queued)").frame(width: 50)
+                Text(project.error.isEmpty ? "\(project.running)" : "—").frame(width: 54)
+                Text(project.error.isEmpty ? "\(project.queued)" : "—").frame(width: 50)
                     .foregroundStyle(project.queued > 0 ? Color.orange : .secondary).bold()
             }.monospacedDigit().frame(height: 22).contentShape(Rectangle())
         }

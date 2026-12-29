@@ -6,7 +6,7 @@
   <ItemGroup>
     <ProjectReference Include="../QueueCanary.Core/QueueCanary.Core.csproj" />
     <ProjectReference Include="$(OahuRoot)core/AdamE.Oahu/AdamE.Oahu.csproj" />
-    <ProjectReference Include="$(OahuRoot)analyzers/AdamE.Oahu.Analyzers/AdamE.Oahu.Analyzers.csproj"
-                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="$(OahuRoot)analyzers/AdamE.Oahu.Analyzers/AdamE.Oahu.Analyzers.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../QueueCanary.GitHub/QueueCanary.GitHub.csproj" />
   </ItemGroup>
 </Project>
