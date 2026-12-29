@@ -53,6 +53,7 @@ Console.WriteLine("PASS 60-second replay, owner isolation, stable keys, stale re
 
 await ActionsFixtures.Run();
 await OwnerFixtures.Run();
+HistoryFixtures.Run();
 if (args.Contains("--live"))
 {
     var feed = new ActionsFeed(new GitHubCli(), TimeProvider.System);

@@ -1,0 +1,108 @@
+using AdamE.Oahu;
+using QueueCanary.Core;
+
+namespace QueueCanary.App;
+
+public sealed record HistoryFilter(string Owner, bool Mac, int Hours);
+public sealed record TrendPoint(int At, int Segment, int Running, int Queued, int Limit);
+public sealed record WaitRow(string Project, int Count, int Median, int P95, int Longest);
+public sealed record HistoryReport(HistoryFilter Filter, int AsOf, int Monitored, int Rated, int Full,
+    int Episodes, int Longest, int Peak, int Samples, OahuList<TrendPoint> Points,
+    WaitRow Waits, OahuList<WaitRow> Projects, string Error);
+
+public sealed partial class MonitorSession
+{
+    private readonly IUsageStore? storage;
+    private static readonly HistoryFilter DefaultFilter = new(Replay.Owner, true, 1);
+    private HistoryFilter filter = DefaultFilter;
+    private readonly StateSource<HistoryReport> report = new(EmptyReport(DefaultFilter));
+    public IOahuState<HistoryReport> Report => report;
+    private string historySession = "";
+    private int requestNumber;
+    private int clearedAt;
+    private Task storageWork = Task.CompletedTask;
+    public Task PendingHistory => storageWork;
+
+    private static HistoryReport EmptyReport(HistoryFilter choice, string error = "") =>
+        new(choice, 0, 0, 0, 0, 0, 0, 0, 0, default, new("", 0, 0, 0, 0), default, error);
+
+    public void BreakHistory()
+    {
+        historySession = Guid.NewGuid().ToString("N");
+        requestNumber++;
+    }
+
+    public void SelectHistory(HistoryFilter choice)
+    {
+        if (!connection.Current.Live || choice.Hours is not (1 or 24 or 168) ||
+            (choice.Owner != Replay.Owner && choice.Owner != Replay.Plugin.Owner)) return;
+        filter = choice;
+        UpdateHistory();
+    }
+
+    public void ClearHistory()
+    {
+        if (!connection.Current.Live) return;
+        BreakHistory();
+        clearedAt = Now;
+        UpdateHistory(clear: true);
+    }
+
+    private void Record(bool watched, int now)
+    {
+        if (storage == null || !connection.Current.Live) return;
+        var state = coverage.Current;
+        CapacitySample SampleFor(OwnerStats s, bool ready) =>
+            new(s.Owner, ready && s.Total > 0 && s.Checked == s.Total && s.Issue.Length == 0,
+                s.Macs, s.Hosted, s.MacQueued, s.Queued, s.MacLimit, s.HostedLimit);
+        // Incomplete observations are stored as explicit breaks, never as idle time.
+        var personal = SampleFor(state.Personal, background.ContainsKey(Replay.Owner));
+        var contributor = SampleFor(state.Contributor, !limits.IncludePublic || background.ContainsKey(Replay.Plugin.Owner));
+        WatchedSample[]? readings = watched
+            ? samples.Where(s => s.Fresh).Select(s => new WatchedSample(s.Project.Owner, s.Project.Name,
+                s.Observed, s.Jobs.Where(j => j.Status != JobStatus.Queued || j.Since >= clearedAt).ToArray())).ToArray()
+            : null;
+        UpdateHistory(new(now, historySession, [personal, contributor], readings));
+    }
+
+    private static HistoryReport BuildReport(IUsageStore store, HistoryFilter choice, int now)
+    {
+        int from = now - choice.Hours * 3600;
+        var data = store.Read(choice.Owner, choice.Mac, from, now);
+        var stats = HistoryAnalysis.Analyze(data.Observations, from, now);
+        static WaitRow Row(string name, IEnumerable<ObservedWait> values)
+        {
+            var w = HistoryAnalysis.Summarize(name, values);
+            return new(w.Project, w.Count, w.Median, w.P95, w.Longest);
+        }
+        return new(choice, now, stats.Seconds, stats.RatedSeconds, stats.FullSeconds, stats.Episodes,
+            stats.Longest, stats.Peak, stats.Samples,
+            stats.Points.Select(p => new TrendPoint(p.At, p.Segment, p.Running, p.Queued, p.Limit)).ToOahuList(),
+            Row("All watched", data.Waits),
+            data.Waits.GroupBy(w => w.Project).Select(g => Row(g.Key, g)).OrderByDescending(r => r.P95).ToOahuList(), "");
+    }
+
+    // Serialize disk operations off the owning loop. A later filter, clear or mode
+    // change invalidates the pending screen result without discarding its write.
+    private async void UpdateHistory(HistoryBatch? batch = null, bool clear = false)
+    {
+        if (storage == null) return;
+        var choice = filter;
+        int sequence = ++requestNumber;
+        int now = Now;
+        var next = storageWork.ContinueWith(_ =>
+        {
+            if (clear) storage.Clear();
+            if (batch != null) storage.Append(batch);
+            return BuildReport(storage, choice, now);
+        }, TaskScheduler.Default);
+        storageWork = next;
+        HistoryReport value;
+        try { value = await next; }
+        catch (Exception)
+        {
+            value = EmptyReport(choice, clear ? "Could not clear history." : "Local history unavailable. Check storage access.");
+        }
+        if (sequence == requestNumber && connection.Current.Live) report.Set(value);
+    }
+}

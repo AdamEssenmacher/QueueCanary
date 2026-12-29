@@ -14,6 +14,9 @@ public interface IMonitor
     IOahuKeyedList<ProjectRow> Projects { get; }
     IOahuState<Connection> Connection { get; }
     IOahuState<Coverage> Coverage { get; }
+    IOahuState<HistoryReport> Report { get; }
+    void SelectHistory(HistoryFilter filter);
+    void ClearHistory();
     void Configure(LimitSettings settings);
     void ScanOwners();
     void SetLive(bool live);
@@ -98,6 +101,9 @@ public sealed class MonitorViewModel(MonitorSession session, IOahuState<Snapshot
     public IOahuKeyedList<ProjectRow> Projects => session.Projects;
     public IOahuState<Connection> Connection => session.Connection;
     public IOahuState<Coverage> Coverage => session.Coverage;
+    public IOahuState<HistoryReport> Report => session.Report;
+    public void SelectHistory(HistoryFilter filter) => session.SelectHistory(filter);
+    public void ClearHistory() => session.ClearHistory();
     public void Configure(LimitSettings settings) =>
         session.Configure(new(settings.Macs, settings.Hosted, settings.ContributorMacs, settings.ContributorHosted, settings.IncludePublic));
     public void ScanOwners() => session.ScanOwners();

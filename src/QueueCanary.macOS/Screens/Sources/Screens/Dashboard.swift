@@ -13,7 +13,8 @@ struct Dashboard: View {
     init(model: Monitor) {
         self.model = model
         let repository = model.destination.repository
-        _scope = State(initialValue: repository)
+        let startHistory = model.connection.live && ProcessInfo.processInfo.arguments.contains("--history")
+        _scope = State(initialValue: startHistory && repository.isEmpty ? "@history" : repository)
         _contributor = State(initialValue: model.connection.live && model.projects.contains {
             $0.key == repository && $0.owner != model.sample.owner
         })
@@ -56,66 +57,14 @@ struct Dashboard: View {
         HStack(spacing: 0) {
             sidebar.frame(width: 243)
             Divider()
-            VStack(spacing: 0) {
-                HStack {
-                    Text("Runner capacity").font(.title.bold())
-                    Spacer()
-                    SessionControls(model: model)
-                }.padding(.horizontal, 22).padding(.top, 17)
-                Group {
-                    if live { OwnerHeader(model: model, contributor: $contributor) }
-                    else {
-                        HStack {
-                            Text("\(sample.owner) · Estimated usage across owned repositories")
-                            Spacer()
-                            Text(model.freshness)
-                        }.font(.callout).foregroundStyle(.secondary)
-                    }
-                }.padding(.horizontal, 22).padding(.top, 6)
-                HStack(spacing: 22) {
-                    Capacity(title: "Hosted macOS", used: live ? stats.macs : sample.macRunning, limit: live ? stats.macLimit : sample.macLimit, tint: .orange, available: available)
-                    Divider()
-                    Capacity(title: "All hosted", used: live ? stats.hosted : sample.hostedRunning, limit: live ? stats.hostedLimit : sample.hostedLimit, tint: .blue, available: available)
-                    Divider()
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(available ? "\(live ? stats.queued : sample.hostedQueued) queued" : "— queued").font(.title2.bold()).monospacedDigit()
-                        Text(available ? "\(live ? stats.macQueued : sample.macQueued) on macOS" : "GitHub-hosted").font(.callout).foregroundStyle(.secondary)
-                    }
-                }.frame(height: 54).padding(15)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
-                    .padding(.horizontal, 21).padding(.vertical, 14)
-                Group {
-                    if model.connection.live { LiveProjects(model: model, scope: $scope) }
-                    else { Activity(model: model) }
-                }.padding(.horizontal, 22).padding(.bottom, 14)
-                Divider()
-                HStack {
-                    Text(title).font(.title3.bold()).lineLimit(1)
-                    Text("\(rows.count)").foregroundStyle(.secondary).monospacedDigit()
-                    Spacer()
-                    Picker("Runner", selection: $runner) {
-                        ForEach(["All runners", "macOS", "Hosted", "Self-hosted"], id: \.self) { Text($0) }
-                    }.labelsHidden().pickerStyle(.segmented).frame(width: 310)
-                }.padding(.horizontal, 20).padding(.vertical, 10)
-                if let project = selectedProject, project.owner != sample.owner {
-                    Text("\(project.owner) · Partial coverage. Other jobs may be using this owner’s capacity.")
-                        .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20).padding(.bottom, 8)
-                }
-                ScrollViewReader { proxy in
-                    // Reset the native table on navigation, preserving identity during job updates.
-                    jobTable.id(scope).onChange(of: rows.map(\.id)) { _, ids in
-                        if let selection, ids.contains(selection) {
-                            // AppKit must finish reconciling table rows before scrolling.
-                            DispatchQueue.main.async { proxy.scrollTo(selection) }
-                        }
-                    }
-                }
-                Divider()
-                details
+            if live && scope == "@history" {
+                UsageHistory(model: model, contributor: $contributor)
+            } else {
+                currentJobs
             }
         }
         .onChange(of: scope) { _, selected in
+            guard selected != "@history" else { return }
             if let project = model.projects.first(where: { $0.key == selected }) {
                 contributor = live && project.owner != sample.owner
             } else { contributor = false }
@@ -146,11 +95,75 @@ struct Dashboard: View {
         }
     }
 
+    private var currentJobs: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Runner capacity").font(.title.bold())
+                Spacer()
+                SessionControls(model: model)
+            }.padding(.horizontal, 22).padding(.top, 17)
+            Group {
+                if live { OwnerHeader(model: model, contributor: $contributor) }
+                else {
+                    HStack {
+                        Text("\(sample.owner) · Estimated usage across owned repositories")
+                        Spacer()
+                        Text(model.freshness)
+                    }.font(.callout).foregroundStyle(.secondary)
+                }
+            }.padding(.horizontal, 22).padding(.top, 6)
+            HStack(spacing: 22) {
+                Capacity(title: "Hosted macOS", used: live ? stats.macs : sample.macRunning, limit: live ? stats.macLimit : sample.macLimit, tint: .orange, available: available)
+                Divider()
+                Capacity(title: "All hosted", used: live ? stats.hosted : sample.hostedRunning, limit: live ? stats.hostedLimit : sample.hostedLimit, tint: .blue, available: available)
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(available ? "\(live ? stats.queued : sample.hostedQueued) queued" : "— queued").font(.title2.bold()).monospacedDigit()
+                    Text(available ? "\(live ? stats.macQueued : sample.macQueued) on macOS" : "GitHub-hosted").font(.callout).foregroundStyle(.secondary)
+                }
+            }.frame(height: 54).padding(15)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 21).padding(.vertical, 14)
+            Group {
+                if model.connection.live { LiveProjects(model: model, scope: $scope) }
+                else { Activity(model: model) }
+            }.padding(.horizontal, 22).padding(.bottom, 14)
+            Divider()
+            HStack {
+                Text(title).font(.title3.bold()).lineLimit(1)
+                Text("\(rows.count)").foregroundStyle(.secondary).monospacedDigit()
+                Spacer()
+                Picker("Runner", selection: $runner) {
+                    ForEach(["All runners", "macOS", "Hosted", "Self-hosted"], id: \.self) { Text($0) }
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 310)
+            }.padding(.horizontal, 20).padding(.vertical, 10)
+            if let project = selectedProject, project.owner != sample.owner {
+                Text("\(project.owner) · Partial coverage. Other jobs may be using this owner’s capacity.")
+                    .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20).padding(.bottom, 8)
+            }
+            ScrollViewReader { proxy in
+                // Reset the native table on navigation, preserving identity during job updates.
+                jobTable.id(scope).onChange(of: rows.map(\.id)) { _, ids in
+                    if let selection, ids.contains(selection) {
+                        // AppKit must finish reconciling table rows before scrolling.
+                        DispatchQueue.main.async { proxy.scrollTo(selection) }
+                    }
+                }
+            }
+            Divider()
+            details
+        }
+    }
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             CanaryTitle(live: model.connection.live).padding(.horizontal, 18).padding(.vertical, 20)
             List(selection: $scope) {
                 Section("Activity") {
+                    if live {
+                        Label("Usage history", systemImage: "chart.xyaxis.line").tag("@history")
+                    }
                     Label("All jobs", systemImage: "square.grid.2x2").badge(model.jobs.count).tag("")
                     ForEach(model.connection.live ? ["Queued", "Running", "Waiting", "Completed"] : ["Queued", "Running", "Completed"], id: \.self) { status in
                         Label(status, systemImage: status == "Queued" ? "clock" : status == "Running" ? "play.circle" : status == "Waiting" ? "hourglass" : "checkmark.circle")

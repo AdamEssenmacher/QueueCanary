@@ -124,15 +124,16 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
                 if (!project.Watched && status == JobStatus.Completed) continue;
                 var labels = item.GetProperty("labels").EnumerateArray().Select(x => x.GetString() ?? "").ToArray();
                 int? end = status == JobStatus.Completed ? Timestamp(item, "completed_at") ?? observed : null;
+                int? started = Timestamp(item, "started_at");
                 int since = observed;
                 if (status is JobStatus.Running or JobStatus.Completed)
-                    since = Timestamp(item, "started_at") ?? end ?? observed;
+                    since = started ?? end ?? observed;
                 else if (prior.Fresh && observed - prior.Observed <= 165 &&
                          previous.TryGetValue(id, out var old) && old.Status == status)
                     since = old.Since;
                 jobs[id] = new Job(id, project, Text(item, "name"), run.Name, run.Branch, run.Number, run.Attempt,
                     Classify(labels), string.Join(", ", labels), status, since, end, run.Id,
-                    $"{address}/job/{jobId}", Text(item, "conclusion"), Text(item, "status"));
+                    $"{address}/job/{jobId}", Text(item, "conclusion"), Text(item, "status"), jobId, started);
             }
         }
         return new(project, Now, jobs.Values.ToArray(), active.Values.ToArray(), waiting.ToArray(),

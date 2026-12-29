@@ -30,6 +30,8 @@ public sealed partial class MonitorSession
     public void SetLive(bool live)
     {
         Stop();
+        BreakHistory();
+        report.Set(EmptyReport(filter));
         Navigate("");
         failures = 0;
         lastAttempt = 0;
@@ -47,6 +49,7 @@ public sealed partial class MonitorSession
         samples = Replay.Projects.Where(p => p.Watched && enabled.Contains(p.Id)).Select(ProjectSample.Empty).ToArray();
         connection.Set(new(true, false, 0, "", false, 0, default));
         Publish(false);
+        UpdateHistory();
         Refresh();
     }
 
@@ -82,6 +85,7 @@ public sealed partial class MonitorSession
                 ResetCoverage();
             samples = result;
             Publish(true);
+            Record(true, Now);
             if (Now >= nextScan && samples.Any(s => s.Fresh)) ScanOwners();
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested) { }

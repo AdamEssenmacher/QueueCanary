@@ -8,7 +8,8 @@ public sealed record Repository(string Id, string Owner, string Name, bool Watch
 /// Times are in seconds relative to the session's epoch.
 public sealed record Job(string Id, Repository Project, string Name, string Workflow, string Branch,
     int Run, int Attempt, Runner Runner, string Labels, JobStatus Status, int Since, int? End = null,
-    long RunId = 0, string Url = "", string Conclusion = "", string RawStatus = "")
+    long RunId = 0, string Url = "", string Conclusion = "", string RawStatus = "",
+    long JobId = 0, int? StartedAt = null)
 {
     public bool Hosted => Runner is Runner.Mac or Runner.Linux or Runner.Windows;
 }

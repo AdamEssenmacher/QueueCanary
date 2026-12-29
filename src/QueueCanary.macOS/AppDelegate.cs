@@ -17,7 +17,8 @@ public sealed partial class AppDelegate : NSApplicationDelegate
     {
         if (Testing || NSProcessInfo.ProcessInfo.Arguments.Contains("--live-smoke"))
         {
-            session = new();
+            session = Testing ? new() : new(store: new UsageStore(
+                Path.Combine(Path.GetTempPath(), $"QueueCanary-test-{Guid.NewGuid():N}.sqlite3"), Replay.Owner));
             return;
         }
         var defaults = NSUserDefaults.StandardUserDefaults;
@@ -29,7 +30,9 @@ public sealed partial class AppDelegate : NSApplicationDelegate
             saved = new(m, t, om, ot, scope == "1");
         session = new(saved, value => defaults.SetString(
             $"{value.Macs},{value.Hosted},{value.ContributorMacs},{value.ContributorHosted},{(value.IncludePublic ? 1 : 0)}",
-            PreferencesKey));
+            PreferencesKey), new UsageStore(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library",
+                "Application Support", "QueueCanary", "history.sqlite3"), Replay.Owner));
     }
     private NSStatusItem status = null!;
     private NSPopover? popover;
@@ -38,6 +41,8 @@ public sealed partial class AppDelegate : NSApplicationDelegate
     private NSWindow? dashboard;
     private OahuContainer? dashboardScreen;
     private NSTimer? timer;
+    private NSObject? sleepObserver;
+    private NSObject? wakeObserver;
     private IDisposable? statusSubscription;
     private IOahuState<Snapshot> samples = null!;
     private bool Testing => NSProcessInfo.ProcessInfo.Arguments.Contains("--smoke");
@@ -77,9 +82,21 @@ public sealed partial class AppDelegate : NSApplicationDelegate
                 _ = ExerciseLive();
                 return;
             }
-            timer = NSTimer.CreateScheduledTimer(TimeSpan.FromSeconds(1), _ => session.Pulse(dashboard?.IsVisible == true || popover != null));
+            var workspace = NSWorkspace.SharedWorkspace.NotificationCenter;
+            sleepObserver = workspace.AddObserver(NSWorkspace.WillSleepNotification, _ => {
+                session.Stop();
+                session.BreakHistory();
+            });
+            wakeObserver = workspace.AddObserver(NSWorkspace.DidWakeNotification, _ => {
+                if (session.Connection.Current.Live) session.SetLive(true);
+            });
+            StartTimer();
         }
     }
+
+    private void StartTimer() =>
+        timer = NSTimer.CreateRepeatingScheduledTimer(TimeSpan.FromSeconds(1),
+            _ => session.Pulse(dashboard?.IsVisible == true || popover != null));
 
     private void Report(Exception error)
     {
@@ -176,7 +193,11 @@ public sealed partial class AppDelegate : NSApplicationDelegate
     public override void WillTerminate(NSNotification notification)
     {
         timer?.Invalidate();
+        sleepObserver?.Dispose();
+        wakeObserver?.Dispose();
         session.Stop();
+        try { session.PendingHistory.Wait(TimeSpan.FromSeconds(2)); }
+        catch (AggregateException) { Console.Error.WriteLine("Could not finish saving local history."); }
         statusSubscription?.Dispose();
         popover?.Close();
         dashboard?.Close();

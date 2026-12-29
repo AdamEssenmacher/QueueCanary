@@ -23,10 +23,11 @@ public sealed partial class MonitorSession
     private int nextScan;
     private int retryScan;
 
-    public MonitorSession(ReferenceLimits? initial = null, Action<ReferenceLimits>? save = null)
+    public MonitorSession(ReferenceLimits? initial = null, Action<ReferenceLimits>? save = null, IUsageStore? store = null)
     {
         limits = initial is { Valid: true } ? initial : new();
         persist = save;
+        storage = store;
         coverage = new(BuildCoverage([]));
         sample = new(Frame(0, 0, true));
     }
@@ -47,6 +48,7 @@ public sealed partial class MonitorSession
             if (value.IncludePublic || continueScan) nextScan = 0;
         }
         Publish(false);
+        Record(false, Now);
         if (scopeChanged && (value.IncludePublic || continueScan)) ScanOwners();
     }
 
@@ -143,6 +145,7 @@ public sealed partial class MonitorSession
                 scan = null;
                 nextScan = Math.Max(Now + 600, retryScan);
                 Publish(false);
+                Record(false, Now);
             }
             operation.Dispose();
         }

@@ -70,10 +70,26 @@ public sealed partial class AppDelegate
                 "Second live refresh " + session.Connection.Current.Issue);
             Check(session.Jobs.Items.Select(j => j.Key).Distinct().Count() == session.Jobs.Items.Count, "Unique keys");
             Check(session.Sample.Current.MacLimit == 8, "Mac limit survived refresh");
-            Console.WriteLine("PASS live refresh");
+            await WaitFor(() => session.Report.Current.AsOf >= session.Connection.Current.Updated);
+            Check(session.Report.Current.Error.Length == 0 && session.Report.Current.Samples > 0,
+                "SQLite report " + session.Report.Current.Error);
+            session.SelectHistory(new(Replay.Plugin.Owner, false, 24));
+            await WaitFor(() => session.Report.Current.Filter.Owner == Replay.Plugin.Owner);
+            Check(session.Report.Current.Filter is { Mac: false, Hours: 24 }, "Contributor history filter");
+            session.SelectHistory(new(Replay.Owner, true, 168));
+            await WaitFor(() => session.Report.Current.Filter.Hours == 168);
+            Check(session.Report.Current.Samples > 0, "Seven-day capacity view");
+            session.ClearHistory();
+            await WaitFor(() => session.Report.Current.Samples == 0);
+            Check(session.Report.Current.Error == "", "Isolated history cleared");
+            Console.WriteLine("PASS live refresh, SQLite report, owner filters and clear");
             session.SetLive(false);
             await Task.Delay(400);
             Check(!session.Connection.Current.Live && session.Jobs.Items.All(j => j.Url == ""), "Return to demo");
+            StartTimer();
+            await WaitFor(() => session.Sample.Current.Second >= 2);
+            timer!.Invalidate();
+            Console.WriteLine("PASS repeated native clock ticks");
             Console.WriteLine("PASS QueueCanary live");
             Environment.Exit(0);
         }
