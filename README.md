@@ -2,7 +2,7 @@
 
 A native Mac menu bar app for watching GitHub Actions capacity and queues, built with [OAHU](https://github.com/AdamEssenmacher/oahu/tree/macos).
 
-**Milestone 2 · Live GitHub Actions.** Follow OAHU, Peerless, GoogleApisForiOSComponents and Plugin.Firebase using your existing GitHub CLI login. The [plan](docs/plan.md) describes later work on owner discovery and saved history.
+**Milestone 3 · Owner-wide capacity.** Monitor OAHU, Peerless, GoogleApisForiOSComponents and Plugin.Firebase through the existing GitHub CLI login. Background discovery checks other accessible repositories owned by AdamEssenmacher. The [plan](docs/plan.md) covers later work on saved history.
 
 ## Try the Mac app
 
@@ -17,12 +17,20 @@ Live mode uses the active github.com account in `gh` and expects `AdamEssenmache
 
 The dashboard opens on launch. Click the menu bar bird to see the longest observed wait and repository counts. Select a project in the popover to focus its jobs in the dashboard. Closing the dashboard leaves the monitor in the menu bar. Choose **Quit** on either surface to exit.
 
+### Capacity and reference limits
+
+1. Open **Limits** (Command-comma) and edit **Hosted macOS** and **All hosted**. Both are positive whole numbers up to 100,000. Mac jobs use both pools, so the Mac reference cannot exceed the total. Choose **Save** to update the current estimate across the window, status item and popover. This changes only QueueCanary. The developer profile starts at 5 Macs and 20 total. Counts above either reference remain visible.
+2. Use the owner picker to compare independent estimates. Choosing a repository selects its owner. The menu bar always shows AdamEssenmacher. TobiasBuchholz starts with Plugin.Firebase and unknown limits. Enter optional references or opt in to checking other public repositories for that owner. Their coverage is always partial.
+3. Click the repository count or open **Limits → Repository coverage** for the source list, sample ages, errors, API budget and **Check now**. Only accessible owned repositories are counted. Private repositories accessible to the signed-in account can appear in the local UI. The list is discovered in memory. Only the references and the public discovery preference persist in macOS user defaults.
+4. Expand **Other repositories** to see active jobs outside the watchlist. Counts estimate observed standard hosted jobs, excluding explicit self-hosted and unknown runners. The oldest sample age describes the selected owner's estimate. Different repositories are read at different times.
+
 ### Live mode
 
-- Select a repository, job status or runner filter. Select a job and press Return or **Open on GitHub** to open the exact job. Runs without job records appear separately in the workflows menu. The table includes jobs in active attempts, the newest completed run among the latest ten, and newly finished attempts for a final refresh.
-- **Watchlist** toggles the four preset repositories for this session. Gauges estimate standard hosted jobs in the enabled AdamEssenmacher repositories. Self-hosted and unrecognized runners stay outside these totals. The Free profile provides reference limits. Plugin.Firebase has separate, partial owner coverage.
-- Queue age starts at the first continuous observation. Missing samples interrupt the clock. A failed refresh retains existing rows, marks them stale and suppresses incomplete capacity estimates. The live view shows current repository counts. The time-series chart belongs to the demo.
+- Select a repository, job status or runner filter. Select a job and press Return or **Open on GitHub** to open the exact job. Runs without job records appear separately in the workflows menu. Watched repositories include jobs in active attempts, the newest completed run among the latest ten, and newly finished attempts for a final refresh. Other sources contribute active jobs only.
+- **Watchlist** toggles the four preset repositories for this session. Removing an owned repository moves it into background discovery. The longest observed wait and watched queue count in the menu bar stay focused on watched projects.
+- Queue age starts at the first continuous observation. Missing samples interrupt the clock. A failed refresh retains existing rows, marks them stale, excludes them from fresh estimates and labels incomplete coverage. An owner with no successful observations shows unknown usage. The live view shows current repository counts. The time-series chart belongs to the demo.
 - **Refresh** or Command-R checks now. Automatic checks wait 30 seconds after a refresh with a visible window or popover, and 120 seconds while hidden. Waiting, pending and requested run searches use a slower cadence. Requests are coalesced and failures back off. Closing the window keeps polling. Switch to demo or quit to stop.
+- Background scans check queued and in-progress runs about every ten minutes, with up to two repositories in parallel. The client checks the remaining core API budget before discovery and between batches of eight repositories. It defers background work below 20% of the hourly budget or 100 requests, whichever is higher, and slows watched polling to five minutes until reset. The next watched refresh can restart discovery.
 - The watchlist and job data are in memory. For a fresh launch use `./scripts/mac.sh live`. If the demo is already running, choose **Connect with gh** to reuse its window.
 
 ### Try the replay
@@ -43,7 +51,7 @@ For Rider, run `./scripts/mac.sh prepare` once and open `QueueCanary.slnx`. Repe
 |---|---|
 | `dotnet run --project tests/QueueCanary.ReplayTests` | Check every second of the replay, owner isolation, stable keys, stale samples, controls and offline GitHub API fixtures. |
 | `dotnet run --project tests/QueueCanary.ReplayTests -- --live` | Run the offline suite and read all four repositories through GitHub CLI. |
-| `./scripts/mac.sh live-smoke` | Check the native dashboard and popover with two live reads, then return to demo mode. |
+| `./scripts/mac.sh live-smoke` | Scan owned repositories, change the Mac reference to 8 in isolated preferences, check two live refreshes and return to demo mode. |
 | `./scripts/mac.sh build` | Build and verify the local signature without launching. |
 | `./scripts/mac.sh smoke` | Run the app in test mode in a logged-in Mac session. Its windows appear briefly. |
 | `./scripts/mac.sh host-smoke` | Build and run the upstream OAHU macOS smoke app independently. |
@@ -53,6 +61,7 @@ The app bundle is under `src/QueueCanary.macOS/bin/Debug/net11.0-macos/osx-arm64
 ## How it works
 
 - [Core](src/QueueCanary.Core/Activity.cs) groups distinct hosted jobs by workflow owner. [Replay](src/QueueCanary.App/Replay.cs) supplies synthetic events and history.
+- [Discovery](src/QueueCanary.GitHub/OwnerDiscovery.cs) separates personal and public owner queries. [Owner monitor](src/QueueCanary.App/OwnerMonitor.cs) schedules scans and builds capacity summaries.
 - [GitHub reader](src/QueueCanary.GitHub/ActionsFeed.cs) follows paginated runs and per-attempt jobs. [Live session](src/QueueCanary.App/LiveMonitor.cs) owns refresh and publishing on the UI thread.
 - [Shared .NET model](src/QueueCanary.App/Monitor.cs) defines one OAHU contract for both data sources. The app owns the session. Each screen gets a short-lived view model.
 - [AppKit host](src/QueueCanary.macOS/AppDelegate.cs) owns the status item, timer, popover and window. Each surface owns a separate OAHU container. The status item stays subscribed after both close.

@@ -13,6 +13,9 @@ public interface IMonitor
     IOahuKeyedList<JobRow> Jobs { get; }
     IOahuKeyedList<ProjectRow> Projects { get; }
     IOahuState<Connection> Connection { get; }
+    IOahuState<Coverage> Coverage { get; }
+    void Configure(LimitSettings settings);
+    void ScanOwners();
     void SetLive(bool live);
     void Refresh();
     void ToggleProject(string id);
@@ -23,12 +26,13 @@ public interface IMonitor
     void Quit();
 }
 
+public sealed record LimitSettings(int Macs, int Hosted, int ContributorMacs, int ContributorHosted, bool IncludePublic);
 public sealed record Destination(int Sequence, string Repository);
 public sealed record Reading(int MinutesAgo, int Hosted, int Macs, int Queued, int MacQueued);
 public sealed record Snapshot(int Tick, int Second, bool Playing, string Owner, int MacRunning, int MacLimit,
     int HostedRunning, int HostedLimit, int HostedQueued, int MacQueued, int Waiting, int StaleSeconds);
 public sealed record ProjectRow(string Key, string Owner, string Name, bool Watched,
-    int Running, int Queued, bool Stale, int Observed = 0, string Error = "") : IOahuKeyed;
+    int Running, int Queued, bool Stale, int Observed = 0, string Error = "", bool Preset = true) : IOahuKeyed;
 public sealed record JobRow(string Key, string Repository, string Project, string Name, string Workflow,
     string Branch, int Run, int Attempt, string Status, string Labels, bool Mac, bool SelfHosted,
     int Since, int End, bool Hosted, string Url, string Conclusion, string RawStatus, int Frozen) : IOahuKeyed;
@@ -46,7 +50,6 @@ public sealed partial class MonitorSession
     private readonly StateSource<OahuList<Reading>> history = new(Replay.History().ToOahuList());
     public IOahuState<OahuList<Reading>> History => history;
 
-    public MonitorSession() => sample = new(Frame(0, 0, true));
 
     public void Navigate(string repository) => destination.Set(new(destination.Current.Sequence + 1, repository));
     public void TogglePlayback() => sample.Set(sample.Current with { Playing = !sample.Current.Playing });
@@ -94,6 +97,10 @@ public sealed class MonitorViewModel(MonitorSession session, IOahuState<Snapshot
     public IOahuKeyedList<JobRow> Jobs => session.Jobs;
     public IOahuKeyedList<ProjectRow> Projects => session.Projects;
     public IOahuState<Connection> Connection => session.Connection;
+    public IOahuState<Coverage> Coverage => session.Coverage;
+    public void Configure(LimitSettings settings) =>
+        session.Configure(new(settings.Macs, settings.Hosted, settings.ContributorMacs, settings.ContributorHosted, settings.IncludePublic));
+    public void ScanOwners() => session.ScanOwners();
     public void SetLive(bool live) => session.SetLive(live);
     public void ToggleProject(string id) => session.ToggleProject(id);
     public void Refresh() => session.Refresh();

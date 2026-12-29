@@ -28,8 +28,9 @@ struct SessionControls: View {
         if model.connection.live {
             HStack(spacing: 12) {
                 if model.expanded {
+                    LimitsButton(model: model)
                     Menu {
-                        ForEach(model.projects) { project in
+                        ForEach(model.projects.filter(\.preset)) { project in
                             Toggle(project.name, isOn: Binding(get: { project.watched },
                                 set: { _ in model.toggleProject(project.key) }))
                                 .disabled(project.watched && model.watchlist.count == 1)
@@ -67,7 +68,7 @@ struct LiveProjects: View {
                         }
                     }.fixedSize()
                 }
-                Text("Running / queued").font(.callout).foregroundStyle(.secondary)
+                Text("Running / queued  ·  \(model.freshness)").font(.callout).foregroundStyle(.secondary)
             }
             HStack(spacing: 12) {
                 ForEach(model.watchlist) { project in

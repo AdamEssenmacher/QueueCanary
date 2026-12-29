@@ -47,11 +47,20 @@ public sealed partial class AppDelegate
             Check(session.History.Current.Count == 0, "No simulated history");
             Check(session.Projects.Items.Count(p => p.Watched && p.Observed > 0) == 4, "Four live repositories");
             Check(session.Jobs.Items.All(j => j.Url.StartsWith("https://github.com/")), "Live links");
+            await WaitFor(() => session.Sample.Current.MacLimit == 8 && status.Button!.Title.EndsWith("/8"));
+            Check(session.Sample.Current.HostedLimit == 20, "macOS override preserves hosted limit");
+            Console.WriteLine("PASS native settings and status item");
+            for (int i = 0; i < 1450 && session.Coverage.Current.Scanning; i++) await Task.Delay(100);
+            var owner = session.Coverage.Current.Personal;
+            Console.WriteLine($"Owner coverage {owner.Checked}/{owner.Total}, {owner.Issue}");
+            Check(!session.Coverage.Current.Scanning && owner.Total > 3 && owner.Checked > 3, "Owner discovery");
+            Check(session.Coverage.Current.Contributor.Total == 1, "Contributor remains partial");
+            Check(session.Projects.Items.Select(p => p.Key).Distinct().Count() == session.Projects.Items.Count, "Unique project keys");
             await Task.Delay(700);
             status.Button!.PerformClick(this);
             await Task.Delay(900);
             Check(popover?.Shown == true, "Live popover visible");
-            foreach (var project in session.Projects.Items)
+            foreach (var project in session.Projects.Items.Where(p => p.Watched))
                 Console.WriteLine($"{project.Name} {project.Running} running, {project.Queued} queued");
             Console.WriteLine($"Mac status {status.Button.Title} · {session.Jobs.Items.Count} jobs");
             popover!.Close();
@@ -60,6 +69,7 @@ public sealed partial class AppDelegate
             Check(session.Connection.Current.Updated > state.Updated && session.Connection.Current.Issue == "",
                 "Second live refresh " + session.Connection.Current.Issue);
             Check(session.Jobs.Items.Select(j => j.Key).Distinct().Count() == session.Jobs.Items.Count, "Unique keys");
+            Check(session.Sample.Current.MacLimit == 8, "Mac limit survived refresh");
             Console.WriteLine("PASS live refresh");
             session.SetLive(false);
             await Task.Delay(400);

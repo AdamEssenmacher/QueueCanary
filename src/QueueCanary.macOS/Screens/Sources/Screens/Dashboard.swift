@@ -4,6 +4,7 @@ import Charts
 struct Dashboard: View {
     let model: Monitor
     @State private var scope: String? = ""
+    @State private var contributor = false
     @State private var othersExpanded = false
     @State private var runner = "All runners"
     @State private var selection: JobRow.ID?
@@ -13,18 +14,26 @@ struct Dashboard: View {
         self.model = model
         let repository = model.destination.repository
         _scope = State(initialValue: repository)
-        _othersExpanded = State(initialValue: model.projects.contains { $0.key == repository && !$0.watched })
+        _contributor = State(initialValue: model.connection.live && model.projects.contains {
+            $0.key == repository && $0.owner != model.sample.owner
+        })
+        _othersExpanded = State(initialValue: repository == "@other" || model.projects.contains { $0.key == repository && !$0.watched })
     }
 
+    private var stats: OwnerStats { contributor ? model.coverage.contributor : model.coverage.personal }
+    private var live: Bool { model.connection.live }
+    private var available: Bool { !live || stats.checked > 0 }
     private var sample: Snapshot { model.sample }
     private var selectedProject: ProjectRow? { model.projects.first { $0.key == scope } }
     private var title: String {
+        if scope == "@other" { return "Other repositories" }
         guard let scope, !scope.isEmpty else { return "All jobs" }
         return selectedProject?.name ?? scope
     }
     private var rows: [JobRow] {
+        let otherKeys = Set(model.projects.filter { !$0.preset && $0.owner == sample.owner }.map(\.key))
         let filtered = model.jobs.filter { job in
-            let included = scope == nil || scope == "" || scope == job.repository || scope == job.status
+            let included = scope == nil || scope == "" || scope == job.repository || scope == job.status || (scope == "@other" && otherKeys.contains(job.repository))
             switch runner {
             case "macOS": return included && job.mac
             case "Self-hosted": return included && job.selfHosted
@@ -53,20 +62,24 @@ struct Dashboard: View {
                     Spacer()
                     SessionControls(model: model)
                 }.padding(.horizontal, 22).padding(.top, 17)
-                HStack {
-                    Text(model.connection.live ? "\(sample.owner)  ·  Watched repos only  ·  Free reference limits" :
-                         "\(sample.owner)  ·  Estimated usage across owned repositories")
-                    Spacer()
-                    Text(model.freshness)
-                }.font(.callout).foregroundStyle(.secondary).padding(.horizontal, 22).padding(.top, 4)
+                Group {
+                    if live { OwnerHeader(model: model, contributor: $contributor) }
+                    else {
+                        HStack {
+                            Text("\(sample.owner) · Estimated usage across owned repositories")
+                            Spacer()
+                            Text(model.freshness)
+                        }.font(.callout).foregroundStyle(.secondary)
+                    }
+                }.padding(.horizontal, 22).padding(.top, 6)
                 HStack(spacing: 22) {
-                    Capacity(title: "Hosted macOS", used: sample.macRunning, limit: sample.macLimit, tint: .orange, available: model.connection.personalAvailable)
+                    Capacity(title: "Hosted macOS", used: live ? stats.macs : sample.macRunning, limit: live ? stats.macLimit : sample.macLimit, tint: .orange, available: available)
                     Divider()
-                    Capacity(title: "All hosted", used: sample.hostedRunning, limit: sample.hostedLimit, tint: .blue, available: model.connection.personalAvailable)
+                    Capacity(title: "All hosted", used: live ? stats.hosted : sample.hostedRunning, limit: live ? stats.hostedLimit : sample.hostedLimit, tint: .blue, available: available)
                     Divider()
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(model.connection.personalAvailable ? "\(sample.hostedQueued) queued" : "— queued").font(.title2.bold()).monospacedDigit()
-                        Text("GitHub-hosted").font(.callout).foregroundStyle(.secondary)
+                        Text(available ? "\(live ? stats.queued : sample.hostedQueued) queued" : "— queued").font(.title2.bold()).monospacedDigit()
+                        Text(available ? "\(live ? stats.macQueued : sample.macQueued) on macOS" : "GitHub-hosted").font(.callout).foregroundStyle(.secondary)
                     }
                 }.frame(height: 54).padding(15)
                     .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
@@ -85,7 +98,7 @@ struct Dashboard: View {
                     }.labelsHidden().pickerStyle(.segmented).frame(width: 310)
                 }.padding(.horizontal, 20).padding(.vertical, 10)
                 if let project = selectedProject, project.owner != sample.owner {
-                    Text("\(project.owner) · Only this repository is visible. Owner limits are unknown.")
+                    Text("\(project.owner) · Partial coverage. Other jobs may be using this owner’s capacity.")
                         .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 20).padding(.bottom, 8)
                 }
@@ -102,9 +115,15 @@ struct Dashboard: View {
                 details
             }
         }
+        .onChange(of: scope) { _, selected in
+            if let project = model.projects.first(where: { $0.key == selected }) {
+                contributor = live && project.owner != sample.owner
+            } else { contributor = false }
+        }
+        .onChange(of: live) { _, _ in contributor = false }
         .onChange(of: model.destination) { _, target in
             scope = target.repository
-            if model.projects.contains(where: { $0.key == target.repository && !$0.watched }) { othersExpanded = true }
+            if target.repository == "@other" || model.projects.contains(where: { $0.key == target.repository && !$0.watched }) { othersExpanded = true }
             runner = "All runners"
             selection = nil
             if ProcessInfo.processInfo.arguments.contains("--smoke"), model.sample.tick == 1 {
@@ -142,17 +161,18 @@ struct Dashboard: View {
                     ForEach(model.projects.filter { $0.owner == sample.owner && $0.watched }) { project in
                         projectItem(project)
                     }
-                    if !model.connection.live {
+                    if !live || model.projects.contains(where: { !$0.preset && $0.owner == sample.owner }) {
                         DisclosureGroup(isExpanded: $othersExpanded) {
-                            ForEach(model.projects.filter { !$0.watched && $0.running > 0 }) { project in
+                            if live { Label("All other jobs", systemImage: "tray").tag("@other") }
+                            ForEach(model.projects.filter { !$0.watched && $0.owner == sample.owner && ($0.running + $0.queued > 0 || $0.stale) }) { project in
                                 projectItem(project)
                             }
-                            if !model.projects.contains(where: { !$0.watched && $0.running > 0 }) {
+                            if !live && !model.projects.contains(where: { !$0.watched && $0.owner == sample.owner && ($0.running + $0.queued > 0 || $0.stale) }) {
                                 Text("No active jobs").foregroundStyle(.secondary).font(.callout)
                             }
                         } label: {
                             Label("Other repositories", systemImage: "folder")
-                                .badge(model.projects.filter { !$0.watched }.reduce(0) { $0 + Int($1.running) })
+                                .badge(model.projects.filter { !$0.watched && $0.owner == sample.owner }.reduce(0) { $0 + Int($1.running + $1.queued) })
                         }
                     }
                 }
@@ -162,7 +182,14 @@ struct Dashboard: View {
                         Label(project.availability(sample),
                               systemImage: project.stale ? "exclamationmark.triangle" : "circle.lefthalf.filled")
                             .font(.callout).foregroundStyle(project.stale ? Color.orange : .secondary)
-                            .help("Only \(project.name) is visible for this owner.")
+                            .help("This owner’s private workloads may be missing.")
+                    }
+                }
+                if live && model.coverage.includePublic {
+                    Section("Other public activity") {
+                        ForEach(model.projects.filter { !$0.preset && $0.owner != sample.owner && $0.running + $0.queued > 0 }) { project in
+                            projectItem(project)
+                        }
                     }
                 }
             }
@@ -183,7 +210,7 @@ struct Dashboard: View {
     private func projectItem(_ project: ProjectRow) -> some View {
         Label { Text(project.name).lineLimit(1).minimumScaleFactor(0.82).truncationMode(.middle) }
               icon: { ProjectIcon(project: project) }
-            .tag(project.key).help("\(project.owner)/\(project.key) · \(project.running) running, \(project.queued) queued")
+            .tag(project.key).help("\(project.owner) · \(project.name) · \(project.running) running, \(project.queued) queued")
     }
 
     private func isStale(_ job: JobRow) -> Bool {

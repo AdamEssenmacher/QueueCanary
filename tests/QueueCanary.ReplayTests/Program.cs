@@ -52,6 +52,7 @@ Check(Usage.ForOwner([job, job, selfHosted, external], Replay.Owner) == new Usag
 Console.WriteLine("PASS 60-second replay, owner isolation, stable keys, stale recovery and playback");
 
 await ActionsFixtures.Run();
+await OwnerFixtures.Run();
 if (args.Contains("--live"))
 {
     var feed = new ActionsFeed(new GitHubCli(), TimeProvider.System);

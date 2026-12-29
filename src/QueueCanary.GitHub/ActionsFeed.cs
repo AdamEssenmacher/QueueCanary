@@ -48,12 +48,12 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
     private static string Text(JsonElement item, string name) =>
         item.TryGetProperty(name, out var value) ? value.GetString() ?? "" : "";
 
-    private async Task<ProjectSample> Fetch(ProjectSample prior, CancellationToken token)
+    internal async Task<ProjectSample> Fetch(ProjectSample prior, CancellationToken token)
     {
         var project = prior.Project;
         var path = $"repos/{project.Owner}/{project.Id}/actions/runs";
         var active = new Dictionary<(long, int), Workflow>();
-        bool checkWaits = prior.CheckedWaits == 0 || Now - prior.CheckedWaits >= 120;
+        bool checkWaits = project.Watched && (prior.CheckedWaits == 0 || Now - prior.CheckedWaits >= 120);
         string[] filters = checkWaits ? ["queued", "in_progress", "waiting", "pending", "requested"]
                                       : ["queued", "in_progress"];
         foreach (string status in filters)
@@ -64,8 +64,12 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
 
         // Include the newest completed run even on a quiet repository. Never use a
         // recent-only window to estimate how many jobs are currently active.
-        var recent = await api.GetAsync($"{path}?per_page=10", token);
-        var runs = recent.GetProperty("workflow_runs").EnumerateArray().Select(ReadRun).ToArray();
+        Workflow[] runs = [];
+        if (project.Watched)
+        {
+            var recent = await api.GetAsync($"{path}?per_page=10", token);
+            runs = recent.GetProperty("workflow_runs").EnumerateArray().Select(ReadRun).ToArray();
+        }
         var completed = runs.FirstOrDefault(r => r.Status == "completed");
         foreach (var run in runs)
         {
@@ -76,7 +80,7 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
         // Re-read disappearing attempts once. A newer rerun can have the same run ID.
         var targets = new Dictionary<(long, int), Workflow>(active);
         if (completed != null) targets[(completed.Id, completed.Attempt)] = completed;
-        foreach (var run in prior.Active)
+        foreach (var run in prior.Active.Where(_ => project.Watched))
         {
             var key = (run.Id, run.Attempt);
             if (targets.ContainsKey(key)) continue;
@@ -117,6 +121,7 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
                 };
                 if (run.Status == "completed" && status != JobStatus.Completed)
                     throw new FeedException("Run changing · retrying");
+                if (!project.Watched && status == JobStatus.Completed) continue;
                 var labels = item.GetProperty("labels").EnumerateArray().Select(x => x.GetString() ?? "").ToArray();
                 int? end = status == JobStatus.Completed ? Timestamp(item, "completed_at") ?? observed : null;
                 int since = observed;

@@ -47,7 +47,8 @@ case "$command" in
     live) open -n "$app" --args --live ;;
     live-smoke)
         log=artifacts/live-smoke.log
-        SMOKE_TIMEOUT_SECONDS=140 bash "$oahu/tests/macos/run-smoke.sh" "$app" 'PASS QueueCanary live' --live --live-smoke | tee "$log"
+        SMOKE_TIMEOUT_SECONDS=285 bash "$oahu/tests/macos/run-smoke.sh" "$app" 'PASS QueueCanary live' --live --live-smoke | tee "$log"
+        grep -Fxq 'PASS popover limit 8' "$log"
         for surface in dashboard popover; do
             grep -q "^Swift live $surface " "$log" || { echo "Missing live $surface" >&2; exit 1; }
         done

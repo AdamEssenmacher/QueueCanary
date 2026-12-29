@@ -3,13 +3,34 @@ using AppKit;
 using CoreGraphics;
 using Foundation;
 using QueueCanary.App;
+using QueueCanary.Core;
 
 namespace QueueCanary.Mac;
 
 [Register("AppDelegate")]
 public sealed partial class AppDelegate : NSApplicationDelegate
 {
-    private readonly MonitorSession session = new();
+    private readonly MonitorSession session;
+    private const string PreferencesKey = "QueueCanary.Limits.AdamEssenmacher.v1";
+
+    public AppDelegate()
+    {
+        if (Testing || NSProcessInfo.ProcessInfo.Arguments.Contains("--live-smoke"))
+        {
+            session = new();
+            return;
+        }
+        var defaults = NSUserDefaults.StandardUserDefaults;
+        var values = defaults.StringForKey(PreferencesKey)?.Split(',');
+        ReferenceLimits? saved = null;
+        if (values is [var mac, var total, var otherMac, var otherTotal, var scope] &&
+            int.TryParse(mac, out var m) && int.TryParse(total, out var t) &&
+            int.TryParse(otherMac, out var om) && int.TryParse(otherTotal, out var ot))
+            saved = new(m, t, om, ot, scope == "1");
+        session = new(saved, value => defaults.SetString(
+            $"{value.Macs},{value.Hosted},{value.ContributorMacs},{value.ContributorHosted},{(value.IncludePublic ? 1 : 0)}",
+            PreferencesKey));
+    }
     private NSStatusItem status = null!;
     private NSPopover? popover;
     private NSObject? closeObserver;
@@ -77,7 +98,7 @@ public sealed partial class AppDelegate : NSApplicationDelegate
                 button.ToolTip = state.Issue.Length > 0 ? state.Issue : "QueueCanary · Waiting for GitHub";
                 return;
             }
-            button.ToolTip = $"QueueCanary · {(state.Live ? "Watched" : "Demo")} · {sample.MacRunning} of {sample.MacLimit} Macs busy · {sample.Waiting} queued";
+            button.ToolTip = $"QueueCanary · {(state.Live ? "Owner estimate" : "Demo")} · {sample.MacRunning} of {sample.MacLimit} Macs busy · {sample.Waiting} queued";
         }
         public void OnError(Exception error) => Console.Error.WriteLine(error);
         public void OnCompleted() { }

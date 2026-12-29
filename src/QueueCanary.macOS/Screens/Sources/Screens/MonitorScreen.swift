@@ -13,6 +13,7 @@ struct MonitorScreen: View {
         .onChange(of: model.connection.updated, initial: true) { _, updated in
             guard ProcessInfo.processInfo.arguments.contains("--live-smoke"), updated > 0 else { return }
             let expanded = model.expanded
+            if !expanded && model.sample.macLimit == 8 { print("PASS popover limit 8") }
             print("Swift live \(expanded ? "dashboard" : "popover") \(model.jobs.count) jobs")
             fflush(stdout)
         }
@@ -111,20 +112,31 @@ struct Capacity: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(title).font(.headline)
                 Spacer()
-                Text(available ? "\(used) / \(limit)" : "—").monospacedDigit()
+                Text(available ? limit == 0 ? "\(used) / ?" : "\(used) / \(limit)" : "—").monospacedDigit()
+                    .foregroundStyle(available && limit > 0 && used > limit ? Color.red : .primary)
                     .font(compact ? .body.bold() : .title2.bold())
             }
-            HStack(spacing: 3) {
-                ForEach(0..<Int(limit), id: \.self) { slot in
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(available && slot < used ? tint : Color.secondary.opacity(0.17))
+            Group {
+                if limit == 0 {
+                    Text("Unknown limit").font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else if limit > 25 {
+                    ProgressView(value: available ? Double(min(used, limit)) : 0, total: Double(limit))
+                        .progressViewStyle(.linear).tint(tint)
+                } else {
+                    HStack(spacing: 3) {
+                        ForEach(0..<Int(limit), id: \.self) { slot in
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(available && slot < used ? tint : Color.secondary.opacity(0.17))
+                        }
+                    }
                 }
             }
             .frame(height: compact ? 7 : 10)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
-        .accessibilityValue(available ? "\(used) of \(limit) running" : "Unknown")
+        .accessibilityValue(available ? limit == 0 ? "\(used) running, unknown limit" : "\(used) of \(limit) running" : "Unknown")
     }
 }
 
@@ -139,14 +151,21 @@ struct ProjectIcon: View {
 struct CanaryPopover: View {
     let model: Monitor
     private var sample: Snapshot { model.sample }
-    private var oldest: JobRow? { model.jobs.filter { $0.status == "Queued" && $0.frozen == 0 }.min { $0.since < $1.since } }
+    private var oldest: JobRow? {
+        let watched = Set(model.watchlist.map(\.key))
+        return model.jobs.filter { $0.status == "Queued" && $0.frozen == 0 && watched.contains($0.repository) }
+            .min { $0.since < $1.since }
+    }
+    private var others: [ProjectRow] {
+        model.projects.filter { !$0.preset && $0.owner == sample.owner && $0.error.isEmpty }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack {
                 CanaryTitle(live: model.connection.live)
                 Spacer()
-                Text(!model.connection.issue.isEmpty ? "Incomplete" : model.connection.live && model.connection.updated == 0 ? model.freshness : "\(sample.waiting) queued")
+                Text(!model.connection.issue.isEmpty ? "Incomplete" : model.connection.live && model.connection.updated == 0 ? model.freshness : "\(sample.waiting) queued").help("Queued jobs in watched repositories")
                     .foregroundStyle(.secondary)
             }
             if !model.connection.issue.isEmpty {
@@ -173,7 +192,7 @@ struct CanaryPopover: View {
             HStack {
                 Text(sample.owner).font(.headline)
                 Spacer()
-                Text(model.connection.live ? "Watched · \(model.freshness)" : "Estimated · \(model.freshness)").foregroundStyle(.secondary)
+                Text(model.connection.live ? model.coverage.personal.countText(model.coverage.scanning) : "Estimated · \(model.freshness)").foregroundStyle(.secondary)
             }
             Capacity(title: "Hosted macOS", used: sample.macRunning, limit: sample.macLimit, tint: .orange, compact: true, available: model.connection.personalAvailable)
             Capacity(title: "All hosted", used: sample.hostedRunning, limit: sample.hostedLimit, tint: .blue, compact: true, available: model.connection.personalAvailable)
@@ -185,8 +204,19 @@ struct CanaryPopover: View {
                     Text("Running").frame(width: 54)
                     Text("Queued").frame(width: 50)
                 }.font(.caption).foregroundStyle(.secondary)
-                ForEach(model.projects.filter { $0.owner == sample.owner && ($0.watched || $0.running > 0) }) { project in
+                ForEach(model.projects.filter { $0.owner == sample.owner && ($0.watched || (!model.connection.live && $0.running > 0)) }) { project in
                     projectButton(project)
+                }
+                if others.contains(where: { $0.running + $0.queued > 0 }) {
+                    Button { model.openDashboard("@other") } label: {
+                        HStack {
+                            Image(systemName: "folder").frame(width: 18)
+                            Text("Other repositories")
+                            Spacer()
+                            Text("\(others.reduce(0) { $0 + $1.running })").frame(width: 54)
+                            Text("\(others.reduce(0) { $0 + $1.queued })").frame(width: 50)
+                        }.frame(height: 22).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
                 }
                 ForEach(model.projects.filter { $0.owner != sample.owner && $0.watched }) { project in
                     Divider().padding(.vertical, 2)

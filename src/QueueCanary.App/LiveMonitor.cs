@@ -22,6 +22,7 @@ public sealed partial class MonitorSession
 
     public void Stop()
     {
+        CancelScan();
         request?.Cancel();
         request = null;
     }
@@ -33,6 +34,7 @@ public sealed partial class MonitorSession
         failures = 0;
         lastAttempt = 0;
         samples = [];
+        ResetCoverage();
         if (!live)
         {
             connection.Set(new(false, false, 0, "", true, 0, default));
@@ -76,8 +78,11 @@ public sealed partial class MonitorSession
             // The owning AppKit synchronization context receives the completed snapshot.
             var result = await Task.Run(() => feed.RefreshAsync(Replay.Owner, prior, operation.Token));
             if (request != operation) return;
+            if (result.Any(s => s.Error.StartsWith("Switch gh", StringComparison.Ordinal)))
+                ResetCoverage();
             samples = result;
             Publish(true);
+            if (Now >= nextScan && samples.Any(s => s.Fresh)) ScanOwners();
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
         finally
@@ -91,43 +96,55 @@ public sealed partial class MonitorSession
     {
         int now = Now;
         sample.Set(sample.Current with { Second = now, Tick = sample.Current.Tick + 1 });
-        if (now - lastAttempt >= (visible ? 30 : 120)) Refresh();
+        bool low = budget is { Low: true } && budget.Reset > now;
+        if (now - lastAttempt >= (low ? 300 : visible ? 30 : 120)) Refresh();
     }
 
     private void Publish(bool finished)
     {
         int now = Now;
-        var personal = samples.Where(s => s.Project.Owner == Replay.Owner).ToArray();
-        bool available = personal.Length > 0 && personal.All(s => s.Fresh);
-        var rows = samples.SelectMany(s => s.Jobs).OrderBy(j => j.Status)
+        var others = background.Values.SelectMany(s => s)
+            .Select(s => s.Fresh && now - s.Observed > 900 ? s with { Error = "Stale" } : s).ToArray();
+        var all = samples.Concat(others).ToArray();
+        var context = BuildCoverage(all);
+        var usage = context.Personal;
+        var rows = all.SelectMany(s => s.Jobs).OrderBy(j => j.Status)
             .ThenBy(j => j.Status == JobStatus.Completed ? -j.End : j.Since).ToArray();
-        var usage = Usage.ForOwner(rows, Replay.Owner);
         var errors = samples.Where(s => !s.Fresh).ToArray();
-        var issue = !finished || errors.Length == 0 ? "" :
+        var issue = !finished ? connection.Current.Issue : errors.Length == 0 ? "" :
             $"{string.Join(", ", errors.Select(s => s.Project.Name))} · {errors[0].Error}";
         var waits = samples.SelectMany(s => s.Waiting.Select(w =>
             new WorkflowRow(s.Project.Name, w.Run.Name, w.Run.Status, w.Url))).ToOahuList();
-        if (finished) lastAttempt = now;
-        failures = errors.Length == 0 || !finished ? 0 : Math.Min(failures + 1, 5);
-        int retry = failures == 0 ? 0 : now + (errors.Any(s => s.Error == "Rate limited") ? 300 : 15 << failures);
+        int retry = connection.Current.NextRetry;
+        if (finished)
+        {
+            lastAttempt = now;
+            failures = errors.Length == 0 ? 0 : Math.Min(failures + 1, 5);
+            retry = failures == 0 ? 0 : now + (errors.Any(s => s.Error == "Rate limited") ? 300 : 15 << failures);
+        }
         int updated = samples.Where(s => s.Fresh).Select(s => s.Observed).DefaultIfEmpty().Min();
 
-        jobs.Reconcile(rows.Select(j => ToRow(j, samples.First(s => s.Project == j.Project))));
-        projects.Reconcile(Replay.Projects.Where(p => p.Watched).Select(p =>
+        var byProject = all.ToDictionary(s => s.Project);
+        jobs.Reconcile(rows.Select(j => ToRow(j, byProject[j.Project])));
+        projects.Reconcile(Replay.Projects.Where(p => p.Watched).Concat(others.Select(s => s.Project)).Select(p =>
         {
-            var source = samples.FirstOrDefault(s => s.Project == p);
-            return new ProjectRow(p.Id, p.Owner, p.Name, source != null,
-                rows.Count(j => j.Project == p && j.Status == JobStatus.Running),
-                rows.Count(j => j.Project == p && j.Status == JobStatus.Queued),
-                source is { Fresh: false, Observed: > 0 }, source?.Observed ?? 0, source?.Error ?? "");
+            var source = byProject.GetValueOrDefault(p);
+            return new ProjectRow(Key(p), p.Owner, p.Name, p.Watched && source != null,
+                source?.Jobs.Count(j => j.Status == JobStatus.Running) ?? 0,
+                source?.Jobs.Count(j => j.Status == JobStatus.Queued) ?? 0,
+                source is { Fresh: false, Observed: > 0 }, source?.Observed ?? 0, source?.Error ?? "", p.Watched);
         }));
-        connection.Set(new(true, false, updated, issue, available, retry, waits));
-        sample.Set(new(sample.Current.Tick + 1, now, false, Replay.Owner, usage.Macs, 5, usage.Hosted, 20,
-            usage.Queued, usage.MacQueued, rows.Count(j => j.Status == JobStatus.Queued), 0));
+        coverage.Set(context);
+        connection.Set(new(true, !finished && request != null && connection.Current.Refreshing,
+            updated, issue, usage.Checked > 0, retry, waits));
+        sample.Set(new(sample.Current.Tick + 1, now, false, Replay.Owner, usage.Macs, limits.Macs, usage.Hosted,
+            limits.Hosted, usage.Queued, usage.MacQueued, rows.Count(j => j.Project.Watched && j.Status == JobStatus.Queued), 0));
     }
 
+    private static string Key(Repository p) => p.Watched ? p.Id : $"{p.Owner}/{p.Id}";
+
     private static JobRow ToRow(Job job, ProjectSample? source = null) =>
-        new(job.Id, job.Project.Id, job.Project.Name, job.Name, job.Workflow, job.Branch,
+        new(job.Id, source == null ? job.Project.Id : Key(job.Project), job.Project.Name, job.Name, job.Workflow, job.Branch,
             job.Run, job.Attempt, job.Status.ToString(), job.Labels, job.Runner is Runner.Mac or Runner.SelfHostedMac,
             job.Runner is Runner.SelfHostedMac or Runner.SelfHosted, job.Since, job.End ?? -1,
             job.Hosted, job.Url, job.Conclusion, job.RawStatus, source is { Fresh: false } ? source.Observed : 0);
