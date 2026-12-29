@@ -1,0 +1,37 @@
+<Project>
+  <!-- Temporary source integration. The pinned generator supports Swift, but its
+       automatic OahuSwiftPackage targets still select iOS only. -->
+  <PropertyGroup>
+    <GeneratorDir>$(OahuRoot)build/AdamE.Oahu.Build/</GeneratorDir>
+    <OahuNativeToolPath>$(GeneratorDir)bin/$(Configuration)/net11.0/AdamE.Oahu.Build.dll</OahuNativeToolPath>
+    <RuntimeDir>$(ArtifactsDir)runtime/</RuntimeDir>
+    <ScreensDir>$(MSBuildProjectDirectory)/Screens</ScreensDir>
+    <ArchiveDir>$(ArtifactsDir)swift/$(Configuration)</ArchiveDir>
+  </PropertyGroup>
+  <Import Project="$(GeneratorDir)buildTransitive/AdamE.Oahu.Build.props" />
+  <Import Project="$(GeneratorDir)buildTransitive/AdamE.Oahu.Build.targets" />
+  <Import Project="$(OahuRoot)macos/AdamE.Oahu.macOS/buildTransitive/AdamE.Oahu.macOS.targets" />
+  <ItemGroup>
+    <OahuNativeLanguage Include="swift" Folder="Screens/Sources/Screens/Generated" Name="Screens" />
+  </ItemGroup>
+  <Target Name="BuildOahuGenerator" BeforeTargets="_OahuNativeArguments" Condition="'$(DesignTimeBuild)' != 'true'">
+    <MSBuild Projects="$(GeneratorDir)AdamE.Oahu.Build.csproj" Targets="Restore"
+             Properties="Configuration=$(Configuration);MSBuildRestoreSessionId=$([System.Guid]::NewGuid())"
+             RemoveProperties="RuntimeIdentifier;SelfContained;TargetFramework" />
+    <MSBuild Projects="$(GeneratorDir)AdamE.Oahu.Build.csproj" Targets="Build"
+             Properties="Configuration=$(Configuration)" RemoveProperties="RuntimeIdentifier;SelfContained;TargetFramework" />
+  </Target>
+  <Target Name="BuildMacScreens" AfterTargets="Compile" DependsOnTargets="OahuGenerateNative"
+          Condition="'$(DesignTimeBuild)' != 'true'">
+    <Error Condition="'$(RuntimeIdentifier)' != 'osx-arm64'" Text="This first host targets osx-arm64." />
+    <Error Condition="!Exists('$(RuntimeDir)OahuSwiftUI.xcframework/Info.plist')"
+           Text="Run scripts/mac.sh build to prepare the OAHU frameworks." />
+    <Exec Command="bash &quot;$(GeneratorDir)buildTransitive/oahu-swift-build.sh&quot; &quot;$(ScreensDir)&quot; Screens macosx arm64 $(Configuration) $(SupportedOSPlatformVersion) &quot;$(ArchiveDir)&quot; $(ApplicationId).Screens $(ApplicationDisplayVersion) $(ApplicationVersion)" />
+    <ItemGroup>
+      <NativeReference Include="$(ArchiveDir)/Screens.xcframework" Kind="Framework" SmartLink="false"
+                       OahuSwiftFramework="module" OahuProject="$(MSBuildProjectName)" />
+      <NativeReference Include="$(RuntimeDir)OahuRuntime.xcframework;$(RuntimeDir)OahuSwiftUI.xcframework"
+                       Kind="Framework" SmartLink="false" OahuSwiftFramework="runtime" OahuProject="$(MSBuildProjectName)" />
+    </ItemGroup>
+  </Target>
+</Project>

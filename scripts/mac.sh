@@ -1,0 +1,57 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+command=${1:-build}
+case "$command" in
+    build|run|smoke|prepare|host-smoke) ;;
+    *) echo 'Usage: scripts/mac.sh [prepare|build|run|smoke|host-smoke]' >&2; exit 2 ;;
+esac
+oahu="$PWD/external/oahu"
+runtime="$PWD/artifacts/runtime"
+project=src/QueueCanary.macOS
+links="$project/Screens/.oahu"
+config=${CONFIGURATION:-Debug}
+if [[ ! -f "$oahu/src/swift/build-xcframeworks.sh" ]]; then
+    echo 'Initialize OAHU with git submodule update --init --recursive' >&2
+    exit 1
+fi
+mkdir -p artifacts "$links"
+stamp="$(git -C "$oahu" rev-parse HEAD) $(xcodebuild -version | tail -1)"
+if [[ ! -f "$runtime/OahuRuntime.xcframework/Info.plist" ||
+      ! -f "$runtime/OahuSwiftUI.xcframework/Info.plist" ||
+      "$(cat artifacts/runtime.version 2>/dev/null || true)" != "$stamp" ]]; then
+    bash "$oahu/src/swift/build-xcframeworks.sh" "$runtime" 0.0.0 macos
+    echo "$stamp" > artifacts/runtime.version
+fi
+for name in OahuRuntime OahuSwiftUI; do
+    link="$links/$name.xcframework"
+    target="$runtime/$name.xcframework"
+    if [[ "$(readlink "$link" || true)" != "$target" ]]; then
+        ln -sfn "$target" "$link"
+    fi
+done
+if [[ "$command" == prepare ]]; then exit 0; fi
+if [[ "$command" == host-smoke ]]; then
+    cd "$oahu"
+    smoke=tests/macos/AdamE.Oahu.macOS.Smoke
+    dotnet build "$smoke" -c Release -r osx-arm64 "-p:OahuSwiftRuntimeFolder=$runtime"
+    app="$smoke/bin/Release/net11.0-macos/osx-arm64/AdamE.Oahu.macOS.Smoke.app"
+    codesign --verify --deep --strict "$app"
+    exec bash tests/macos/run-smoke.sh "$app" 'PASS macOS host smoke'
+fi
+
+dotnet build "$project" -c "$config"
+app="$project/bin/$config/net11.0-macos/osx-arm64/QueueCanary.app"
+codesign --verify --deep --strict "$app"
+case "$command" in
+    run) open "$app" ;;
+    smoke)
+        log=artifacts/host-smoke.log
+        SMOKE_TIMEOUT_SECONDS=60 bash "$oahu/tests/macos/run-smoke.sh" "$app" 'PASS QueueCanary host' --smoke | tee "$log"
+        for message in 'Swift popover 0' 'Swift dashboard 1' 'Swift popover 2' 'Swift dashboard 52'; do
+            grep -Fxq "$message" "$log" || { echo "Missing update: $message" >&2; exit 1; }
+        done
+        echo 'PASS SwiftUI received state in both surfaces and replayed it on reopen'
+        ;;
+    build) echo "Built $app" ;;
+esac

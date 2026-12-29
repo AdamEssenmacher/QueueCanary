@@ -1,0 +1,102 @@
+using AdamE.Oahu;
+using QueueCanary.App;
+
+namespace QueueCanary.Mac;
+
+public sealed partial class AppDelegate
+{
+    // Count real Subscribe/Dispose pairs without inspecting OAHU internals.
+    private sealed class CountedState(IOahuState<Snapshot> source) : IOahuState<Snapshot>
+    {
+        public int Active { get; private set; }
+        public Snapshot Current => source.Current;
+        public IDisposable Subscribe(IObserver<Snapshot> observer)
+        {
+            var subscription = source.Subscribe(observer);
+            Active++;
+            return new Lease(this, subscription);
+        }
+
+        private sealed class Lease(CountedState state, IDisposable subscription) : IDisposable
+        {
+            private bool disposed;
+            public void Dispose()
+            {
+                if (disposed) return;
+                subscription.Dispose();
+                state.Active--;
+                disposed = true;
+            }
+        }
+    }
+
+    private void CheckScreens(int count)
+    {
+        Check(OahuScreens.OpenScreens.Count == count, $"expected {count} OAHU screens");
+        // The status button observes the same source even when both surfaces are closed.
+        Check(((CountedState)samples).Active == count + 1, $"expected {count + 1} subscriptions");
+    }
+
+    private async Task ExerciseHost()
+    {
+        try
+        {
+            await Task.Delay(250);
+            CheckScreens(0);
+            // The first popover calls OpenDashboard from Swift, then the dashboard calls Advance.
+            status.Button!.PerformClick(this);
+            await WaitFor(() => dashboard?.IsVisible == true && popover == null && samples.Current.Tick == 1);
+            CheckScreens(1);
+            Check(status.Button!.Title.Trim() == "5/5", "status item observed the new C# sample");
+            for (int i = 0; i < 50; i++)
+            {
+                TogglePopover(null, EventArgs.Empty);
+                await Task.Delay(i == 0 ? 160 : 60);
+                CheckScreens(2);
+                Check(popover?.Shown == true, $"popover opened {i}");
+                session.Advance();
+                await Task.Delay(i == 0 ? 180 : 40);
+                popover!.Close();
+                await Task.Delay(40);
+                CheckScreens(1);
+                Check(popover == null, $"popover released {i}");
+            }
+            dashboard!.Close();
+            await Task.Delay(100);
+            CheckScreens(0);
+            session.Advance();
+            ShowDashboard();
+            await Task.Delay(400);
+            CheckScreens(1);
+            Check(session.Sample.Current.Tick == 52, "dashboard reopened");
+            dashboard!.Close();
+            await Task.Delay(100);
+            CheckScreens(0);
+            statusSubscription!.Dispose();
+            Check(((CountedState)samples).Active == 0, "no remaining observers");
+            Console.WriteLine("PASS 50 cycles and subscription teardown");
+            Console.WriteLine("PASS QueueCanary host");
+            Environment.Exit(0);
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine("FAIL " + error);
+            Environment.Exit(1);
+        }
+    }
+
+    private static async Task WaitFor(Func<bool> ready)
+    {
+        for (var retry = 0; retry < 100; retry++)
+        {
+            if (ready()) return;
+            await Task.Delay(50);
+        }
+        throw new TimeoutException("The Swift popover did not open the dashboard and advance the sample.");
+    }
+
+    private static void Check(bool value, string message)
+    {
+        if (!value) throw new InvalidOperationException(message);
+    }
+}

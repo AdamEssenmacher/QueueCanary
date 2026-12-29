@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/QueueCanary.App/QueueCanary.App.csproj" />
+  <Project Path="src/QueueCanary.macOS/QueueCanary.macOS.csproj" />
+</Solution>

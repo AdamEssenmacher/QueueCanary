@@ -1,0 +1,11 @@
+**/bin/
+**/obj/
+**/.swiftpm/
+**/.build/
+**/.oahu/
+**/DerivedData/
+src/QueueCanary.macOS/Screens/Sources/Screens/Generated/
+artifacts/
+.idea/
+*.user
+.DS_Store

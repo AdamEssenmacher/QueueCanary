@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0-macos</TargetFramework>
+    <SupportedOSPlatformVersion>14.0</SupportedOSPlatformVersion>
+    <RuntimeIdentifier>osx-arm64</RuntimeIdentifier>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>QueueCanary</AssemblyName>
+    <ApplicationId>com.adamessenmacher.QueueCanary</ApplicationId>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>0.0.1</ApplicationDisplayVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../QueueCanary.App/QueueCanary.App.csproj" />
+    <ProjectReference Include="$(OahuRoot)macos/AdamE.Oahu.macOS/AdamE.Oahu.macOS.csproj" />
+  </ItemGroup>
+  <Import Project="../../build/OahuMac.targets" />
+</Project>
