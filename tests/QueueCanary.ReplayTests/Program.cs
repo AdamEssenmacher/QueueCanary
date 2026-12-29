@@ -1,0 +1,51 @@
+using QueueCanary.App;
+using QueueCanary.Core;
+
+static void Check(bool condition, string description)
+{
+    if (!condition) throw new InvalidOperationException(description);
+}
+
+var session = new DemoSession();
+var initial = session.Sample.Current;
+var selected = session.Jobs.Items.First();
+Check(selected.Since == -480 && selected.Status == "Queued", "Initial longest wait");
+Check(session.Projects.Items.Count(p => p.Watched) == 4, "Watchlist");
+Check(session.History.Current.First().MinutesAgo == 1440, "Simulated history");
+for (int second = 0; second < 60; second++)
+{
+    var sample = session.Sample.Current;
+    var jobs = session.Jobs.Items.ToList();
+    Check(sample.Second == second, "Clock");
+    Check(jobs.Select(j => j.Key).Distinct().Count() == jobs.Count, "Unique keys");
+    Check(sample.HostedRunning == (second < 15 ? 7 : 8), "Personal capacity");
+    Check(sample.MacRunning == sample.HostedRunning - 3, "Personal Mac usage");
+    Check(sample.HostedQueued == (second < 30 ? 6 : 5), "Self-hosted and contributor queues excluded");
+    Check(sample.Waiting == (second < 30 ? 9 : second < 45 ? 8 : 7), "All watched queues");
+    Check(jobs.Count(j => j.SelfHosted && j.Mac) == 2, "Self-hosted Mac labels");
+    var plugin = session.Projects.Items.Single(p => p.Key == Replay.Plugin.Id);
+    Check(plugin.Running == (second < 45 ? 0 : 1), "External owner");
+    Check(plugin.Stale == (second is >= 50 and < 57), "Retained data and recovery");
+    var row = jobs.Single(j => j.Key == selected.Key);
+    Check(row.Status == (second < 30 ? "Queued" : "Running"), "Selected job transitions");
+    Check((jobs.IndexOf(row) == 0) == (second < 30), "Selected job moves");
+    session.Pulse();
+}
+Check(session.Sample.Current with { Tick = 0 } == initial, "Loop");
+session.TogglePlayback();
+session.Pulse();
+Check(session.Sample.Current.Second == 0, "Paused");
+foreach (int target in new[] { 15, 30, 45, 50, 57, 0 })
+{
+    session.Advance();
+    Check(session.Sample.Current.Second == target && !session.Sample.Current.Playing, "Step while paused");
+}
+session.Advance();
+session.Restart();
+Check(session.Sample.Current.Second == 0, "Restart");
+var job = Replay.At(0).First();
+var selfHosted = job with { Id = "local", Runner = Runner.SelfHostedMac };
+var external = job with { Id = "external", Project = Replay.Plugin };
+Check(Usage.ForOwner([job, job, selfHosted, external], Replay.Owner) == new Usage(1, 1, 0, 0),
+    "Duplicate, self-hosted and external running jobs do not inflate totals");
+Console.WriteLine("PASS 60-second replay, owner isolation, stable keys, stale recovery and playback");

@@ -1,0 +1,299 @@
+import SwiftUI
+import Charts
+
+struct Dashboard: View {
+    let model: Monitor
+    @State private var scope: String? = ""
+    @State private var othersExpanded = false
+    @State private var runner = "All runners"
+    @State private var selection: JobRow.ID?
+    @State private var sortOrder: [KeyPathComparator<JobRow>] = []
+
+    init(model: Monitor) {
+        self.model = model
+        let repository = model.destination.repository
+        _scope = State(initialValue: repository)
+        _othersExpanded = State(initialValue: model.projects.contains { $0.key == repository && !$0.watched })
+    }
+
+    private var sample: Snapshot { model.sample }
+    private var selectedProject: ProjectRow? { model.projects.first { $0.key == scope } }
+    private var title: String {
+        guard let scope, !scope.isEmpty else { return "All jobs" }
+        return selectedProject?.name ?? scope
+    }
+    private var rows: [JobRow] {
+        let filtered = model.jobs.filter { job in
+            let included = scope == nil || scope == "" || scope == job.repository || scope == job.status
+            switch runner {
+            case "macOS": return included && job.mac
+            case "Self-hosted": return included && job.selfHosted
+            case "Hosted": return included && !job.selfHosted
+            default: return included
+            }
+        }
+        guard let first = sortOrder.first else { return filtered }
+        if first.keyPath == \JobRow.elapsedOrder {
+            return filtered.sorted { lhs, rhs in
+                let left = lhs.elapsed(sample, stale: isStale(lhs))
+                let right = rhs.elapsed(sample, stale: isStale(rhs))
+                return first.order == .forward ? left < right : left > right
+            }
+        }
+        return filtered.sorted(using: sortOrder)
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar.frame(width: 243)
+            Divider()
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Runner capacity").font(.title.bold())
+                    Spacer()
+                    ReplayControls(model: model)
+                }.padding(.horizontal, 22).padding(.top, 17)
+                HStack {
+                    Text("\(sample.owner)  ·  Estimated usage across owned repositories")
+                    Spacer()
+                    Text(sample.playing ? "Updated now" : "Demo paused")
+                }.font(.callout).foregroundStyle(.secondary).padding(.horizontal, 22).padding(.top, 4)
+                HStack(spacing: 22) {
+                    Capacity(title: "Hosted macOS", used: sample.macRunning, limit: sample.macLimit, tint: .orange)
+                    Divider()
+                    Capacity(title: "All hosted", used: sample.hostedRunning, limit: sample.hostedLimit, tint: .blue)
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("\(sample.hostedQueued) queued").font(.title2.bold()).monospacedDigit()
+                        Text("GitHub-hosted").font(.callout).foregroundStyle(.secondary)
+                    }
+                }.frame(height: 54).padding(15)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.horizontal, 21).padding(.vertical, 14)
+                Activity(model: model).padding(.horizontal, 22).padding(.bottom, 14)
+                Divider()
+                HStack {
+                    Text(title).font(.title3.bold()).lineLimit(1)
+                    Text("\(rows.count)").foregroundStyle(.secondary).monospacedDigit()
+                    Spacer()
+                    Picker("Runner", selection: $runner) {
+                        ForEach(["All runners", "macOS", "Hosted", "Self-hosted"], id: \.self) { Text($0) }
+                    }.labelsHidden().pickerStyle(.segmented).frame(width: 310)
+                }.padding(.horizontal, 20).padding(.vertical, 10)
+                if let project = selectedProject, project.owner != sample.owner {
+                    Text("\(project.owner) · Only this repository is visible. Owner limits are unknown.")
+                        .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20).padding(.bottom, 8)
+                }
+                ScrollViewReader { proxy in
+                    // Reset the native table on navigation, preserving identity during job updates.
+                    jobTable.id(scope).onChange(of: rows.map(\.id)) { _, ids in
+                        if let selection, ids.contains(selection) {
+                            // AppKit must finish reconciling table rows before scrolling.
+                            DispatchQueue.main.async { proxy.scrollTo(selection) }
+                        }
+                    }
+                }
+                Divider()
+                details
+            }
+        }
+        .onChange(of: model.destination) { _, target in
+            scope = target.repository
+            if model.projects.contains(where: { $0.key == target.repository && !$0.watched }) { othersExpanded = true }
+            runner = "All runners"
+            selection = nil
+            if ProcessInfo.processInfo.arguments.contains("--smoke"), model.sample.tick == 1 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { selection = rows.first?.id }
+            }
+        }
+        .onChange(of: model.sample.tick) { _, tick in
+            guard ProcessInfo.processInfo.arguments.contains("--smoke") else { return }
+            if tick == 1, scope == "oahu", rows.count == 12 {
+                print("PASS project route")
+                fflush(stdout)
+            }
+            if tick == 2, let job = rows.first(where: { $0.id == selection }),
+               job.key == "mac-3", job.status == "Running", rows.first?.id != selection {
+                print("PASS table selection")
+            }
+        }
+        .onChange(of: rows.map(\.id)) { _, ids in
+            if let selection, !ids.contains(selection) { self.selection = nil }
+        }
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            CanaryTitle().padding(.horizontal, 18).padding(.vertical, 20)
+            List(selection: $scope) {
+                Section("Activity") {
+                    Label("All jobs", systemImage: "square.grid.2x2").badge(model.jobs.count).tag("")
+                    ForEach(["Queued", "Running", "Completed"], id: \.self) { status in
+                        Label(status, systemImage: status == "Queued" ? "clock" : status == "Running" ? "play.circle" : "checkmark.circle")
+                            .badge(model.jobs.filter { $0.status == status }.count).tag(status)
+                    }
+                }
+                Section(sample.owner) {
+                    ForEach(model.projects.filter { $0.owner == sample.owner && $0.watched }) { project in
+                        projectItem(project)
+                    }
+                    DisclosureGroup(isExpanded: $othersExpanded) {
+                        ForEach(model.projects.filter { !$0.watched && $0.running > 0 }) { project in
+                            projectItem(project)
+                        }
+                        if !model.projects.contains(where: { !$0.watched && $0.running > 0 }) {
+                            Text("No active jobs").foregroundStyle(.secondary).font(.callout)
+                        }
+                    } label: {
+                        Label("Other repositories", systemImage: "folder")
+                            .badge(model.projects.filter { !$0.watched }.reduce(0) { $0 + Int($1.running) })
+                    }
+                }
+                ForEach(model.projects.filter { $0.owner != sample.owner }) { project in
+                    Section(project.owner) {
+                        projectItem(project)
+                        Label(project.stale ? "Stale · \(sample.staleSeconds)s ago" : "Partial coverage",
+                              systemImage: project.stale ? "exclamationmark.triangle" : "circle.lefthalf.filled")
+                            .font(.callout).foregroundStyle(project.stale ? Color.orange : .secondary)
+                            .help("Only \(project.name) is visible for this owner.")
+                    }
+                }
+            }
+            .listStyle(.sidebar).scrollContentBackground(.hidden)
+            Spacer(minLength: 0)
+            Divider()
+            HStack {
+                Label("Offline demo", systemImage: "play.rectangle").foregroundStyle(.secondary)
+                Spacer()
+                Button("Quit", action: model.quit).buttonStyle(.borderless).keyboardShortcut("q")
+            }.padding(16)
+        }.background(Color.secondary.opacity(0.045))
+    }
+
+    private func projectItem(_ project: ProjectRow) -> some View {
+        Label { Text(project.name).lineLimit(1).minimumScaleFactor(0.82).truncationMode(.middle) }
+              icon: { ProjectIcon(project: project) }
+            .tag(project.key).help("\(project.owner)/\(project.key) · \(project.running) running, \(project.queued) queued")
+    }
+
+    private func isStale(_ job: JobRow) -> Bool {
+        model.projects.contains { $0.key == job.repository && $0.stale }
+    }
+
+    private var jobTable: some View {
+        Table(rows, selection: $selection, sortOrder: $sortOrder) {
+            TableColumn("Status", value: \.status) { job in
+                HStack(spacing: 6) {
+                    Image(systemName: job.symbol).foregroundStyle(job.tint)
+                    Text(job.status)
+                }
+            }.width(min: 92, ideal: 98, max: 108)
+            TableColumn("Job", value: \.name) { job in
+                Text(job.name).fontWeight(.medium).lineLimit(1).help(job.name)
+            }.width(min: 145, ideal: 220)
+            TableColumn("Repository", value: \.project) { job in
+                HStack(spacing: 4) {
+                    Text(job.project).lineLimit(1).truncationMode(.middle)
+                    if isStale(job) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                            .help("Last sample \(sample.staleSeconds)s ago")
+                    }
+                }.help(job.project)
+            }.width(min: 130, ideal: 200)
+            TableColumn("Runner", value: \.runnerTitle) { job in
+                HStack(spacing: 5) {
+                    Image(systemName: job.selfHosted ? "macmini" : job.mac ? "desktopcomputer" : "terminal")
+                        .foregroundStyle(.secondary)
+                    Text(job.runnerTitle)
+                }.help(job.labels)
+            }.width(min: 132, ideal: 162)
+            TableColumn("Elapsed", value: \.elapsedOrder) { job in
+                Text(job.duration(sample, stale: isStale(job))).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
+            }.width(66)
+        }
+        .tableStyle(.inset(alternatesRowBackgrounds: true))
+        .overlay {
+            if rows.isEmpty {
+                ContentUnavailableView("No matching jobs", systemImage: "tray")
+            }
+        }
+    }
+
+    @ViewBuilder private var details: some View {
+        if let job = rows.first(where: { $0.id == selection }) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text(job.name).bold()
+                    Text("·  \(job.workflow) #\(String(job.run))  ·  Attempt \(job.attempt)  ·  \(job.branch)")
+                    Spacer()
+                    Button("Close details", systemImage: "xmark.circle.fill") { selection = nil }
+                        .buttonStyle(.plain).labelStyle(.iconOnly)
+                }
+                Text("\(job.project)  ·  \(job.labels)  ·  \(job.status == "Queued" ? "Observed wait ≥" : job.status) \(job.duration(sample, stale: isStale(job)))")
+                    .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+            }.padding(.horizontal, 18).padding(.vertical, 12)
+        } else {
+            HStack {
+                Text("Select a job for workflow and runner details")
+                Spacer()
+                Text("\(sample.waiting) queued across watched repositories")
+            }.foregroundStyle(.secondary).font(.callout).padding(.horizontal, 18).padding(.vertical, 10)
+        }
+    }
+}
+
+private struct Activity: View {
+    let model: Monitor
+    @State private var hour = true
+    @State private var mac = false
+    private var points: [Reading] {
+        let s = model.sample
+        return model.history.filter { hour ? $0.minutesAgo <= 60 : $0.minutesAgo % 15 == 0 }
+            + [Reading(minutesAgo: 0, hosted: s.hostedRunning, macs: s.macRunning, queued: s.hostedQueued, macQueued: s.macQueued)]
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 14) {
+                Text("Hosted activity").font(.headline)
+                Label("Running", systemImage: "circle.fill").foregroundStyle(.blue)
+                Label("Queued", systemImage: "circle.fill").foregroundStyle(.orange)
+                Spacer()
+                Picker("Hosted jobs", selection: $mac) {
+                    Text("All hosted").tag(false)
+                    Text("macOS").tag(true)
+                }.frame(width: 110)
+                Picker("History", selection: $hour) {
+                    Text("1h").tag(true)
+                    Text("24h").tag(false)
+                }.pickerStyle(.segmented).frame(width: 90)
+            }.font(.callout).labelsHidden()
+            Chart {
+                ForEach(points, id: \.minutesAgo) { point in
+                    let x = -Int(point.minutesAgo)
+                    let running = Int(mac ? point.macs : point.hosted)
+                    let queued = Int(mac ? point.macQueued : point.queued)
+                    AreaMark(x: .value("Minutes", x), y: .value("Running", running))
+                        .foregroundStyle(.linearGradient(colors: [.blue.opacity(0.23), .blue.opacity(0.015)],
+                                                         startPoint: .top, endPoint: .bottom))
+                    LineMark(x: .value("Minutes", x), y: .value("Running", running), series: .value("Status", "Running"))
+                        .foregroundStyle(.blue)
+                    LineMark(x: .value("Minutes", x), y: .value("Queued", queued), series: .value("Status", "Queued"))
+                        .foregroundStyle(.orange)
+                }
+            }
+            .chartXAxis {
+                AxisMarks(values: hour ? [-60,-45,-30,-15,0] : [-1440,-1080,-720,-360,0]) { value in
+                    if let minute = value.as(Int.self) {
+                        AxisValueLabel(centered: false, anchor: minute == 0 ? .topTrailing : minute == (hour ? -60 : -1440) ? .topLeading : .top) {
+                            Text(minute == 0 ? "Now" : hour ? "\(-minute)m ago" : "\(-minute / 60)h ago")
+                        }
+                    }
+                }
+            }
+            .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) }
+            .frame(height: 105)
+        }
+    }
+}

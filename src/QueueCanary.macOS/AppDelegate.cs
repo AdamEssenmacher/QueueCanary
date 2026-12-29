@@ -48,7 +48,10 @@ public sealed partial class AppDelegate : NSApplicationDelegate
         if (Testing)
             _ = ExerciseHost();
         else
-            timer = NSTimer.CreateScheduledTimer(TimeSpan.FromSeconds(8), _ => session.Advance());
+        {
+            ShowDashboard();
+            timer = NSTimer.CreateScheduledTimer(TimeSpan.FromSeconds(1), _ => session.Pulse());
+        }
     }
 
     private void Report(Exception error)
@@ -69,7 +72,7 @@ public sealed partial class AppDelegate : NSApplicationDelegate
     }
 
     private OahuContainer Screen(bool expanded) =>
-        OahuScreens.CreateContainer<IMonitor>(new MonitorViewModel(samples, expanded, session.Advance,
+        OahuScreens.CreateContainer<IMonitor>(new MonitorViewModel(session, samples, expanded,
             () => BeginInvokeOnMainThread(ShowDashboard),
             () => BeginInvokeOnMainThread(() => NSApplication.SharedApplication.Terminate(this))));
 
@@ -88,7 +91,7 @@ public sealed partial class AppDelegate : NSApplicationDelegate
             Behavior = NSPopoverBehavior.Transient,
             Animates = !Testing,
             ContentViewController = popupScreen.ViewController,
-            ContentSize = new CGSize(340, 260)
+            ContentSize = new CGSize(404, 518)
         };
         closeObserver = NSNotificationCenter.DefaultCenter.AddObserver(
             NSPopover.DidCloseNotification, PopoverClosed, popover);
@@ -113,8 +116,9 @@ public sealed partial class AppDelegate : NSApplicationDelegate
             dashboard = NSWindow.GetWindowWithContentViewController(dashboardScreen.ViewController);
             dashboard.Title = "QueueCanary";
             dashboard.StyleMask |= NSWindowStyle.Resizable | NSWindowStyle.Miniaturizable;
-            dashboard.ContentMinSize = new CGSize(460, 320);
-            dashboard.SetContentSize(new CGSize(580, 380));
+            dashboard.ContentMinSize = new CGSize(950, 610);
+            var visible = NSScreen.MainScreen!.VisibleFrame;
+            dashboard.SetContentSize(new CGSize(Math.Min(1160, visible.Width - 60), Math.Min(774, visible.Height - 75)));
             dashboard.Center();
             dashboard.WillClose += DashboardClosed;
         }

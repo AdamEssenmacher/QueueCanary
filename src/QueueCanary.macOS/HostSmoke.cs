@@ -48,10 +48,13 @@ public sealed partial class AppDelegate
             await WaitFor(() => dashboard?.IsVisible == true && popover == null && samples.Current.Tick == 1);
             CheckScreens(1);
             Check(status.Button!.Title.Trim() == "5/5", "status item observed the new C# sample");
+            await Task.Delay(100);
+            session.Navigate("");
+            await Task.Delay(420);
             for (int i = 0; i < 50; i++)
             {
                 TogglePopover(null, EventArgs.Empty);
-                await Task.Delay(i == 0 ? 160 : 60);
+                await Task.Delay(i == 0 ? 500 : 60);
                 CheckScreens(2);
                 Check(popover?.Shown == true, $"popover opened {i}");
                 session.Advance();
