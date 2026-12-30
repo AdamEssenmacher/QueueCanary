@@ -17,10 +17,7 @@ public sealed partial class MonitorSession
     private readonly Dictionary<string, string> issues = [];
     private readonly Dictionary<string, ProjectSample[]> background = [];
     private CancellationTokenSource? scan;
-    private long budgetAccount;
-    private ApiBudget? budget;
     private int nextScan;
-    private int retryScan;
 
     public MonitorSession(ProfileStore? profiles = null, Func<string, IUsageStore>? historyFor = null,
         bool stress = false, IGitHubApi? source = null)
@@ -73,7 +70,7 @@ public sealed partial class MonitorSession
     // Separate cancellation and scheduling let the watched feed publish mid-scan.
     public void ScanOwners()
     {
-        if (suspended || profile == null || scan != null || Now < retryScan || connection.Current.Updated == 0) return;
+        if (suspended || profile == null || scan != null || Now < polling.DiscoveryUntil || connection.Current.Updated == 0) return;
         scan = new CancellationTokenSource();
         nextScan = 0;
         Publish(false);
@@ -128,7 +125,7 @@ public sealed partial class MonitorSession
                         // The identity check may itself be rate limited. Preserve the
                         // pause even when the batch cannot be committed.
                         bool limited = result.Any(p => p.Error == "Rate limited");
-                        if (limited) retryScan = Now + 300;
+                        if (limited) polling.PauseDiscovery(Now + 300);
                         await VerifyIdentity(account, token);
                         for (int i = 0; i < indices.Length; i++) current[indices[i]] = result[i];
                         processed += result.Length;
@@ -142,21 +139,25 @@ public sealed partial class MonitorSession
                     SetLive(true);
                     return;
                 }
-                catch (AccountReadException error)
+                catch (Exception error) when (error is AccountReadException or FeedException { SignInRequired: true })
                 {
                     token.ThrowIfCancellationRequested();
-                    if (error.Message == "Rate limited") retryScan = Now + 300;
+                    if (error.Message == "Rate limited") polling.PauseDiscovery(Now + 300);
+                    // HandleFailure cancels this scan and suppresses its final write.
+                    // Keep the normal automatic interval if the profile survives.
+                    if (error is AccountReadException { Temporary: true })
+                        nextScan = Math.Max(Now + 600, polling.DiscoveryUntil);
                     HandleFailure(error);
                     return;
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (e is FeedException { Message: "Rate limited" }) retryScan = Now + 300;
+                    if (e is FeedException { Message: "Rate limited" }) polling.PauseDiscovery(Now + 300);
                     issues[owner] = e is FeedException ? e.Message : "Discovery unavailable";
                     if (background.TryGetValue(owner, out var previous))
                         background[owner] = previous.Select(s => s with { Error = issues[owner] }).ToArray();
-                    if (retryScan > Now)
+                    if (polling.DiscoveryUntil > Now)
                     {
                         foreach (var pending in owners.SkipWhile(o => o != owner).Skip(1))
                         {
@@ -175,7 +176,7 @@ public sealed partial class MonitorSession
             if (scan == operation)
             {
                 scan = null;
-                nextScan = Math.Max(Now + 600, retryScan);
+                nextScan = Math.Max(Now + 600, polling.DiscoveryUntil);
                 Publish(false);
                 Record(false, Now);
             }
@@ -187,9 +188,9 @@ public sealed partial class MonitorSession
     {
         var current = await Task.Run(() => discovery.BudgetAsync(token), token);
         token.ThrowIfCancellationRequested();
-        budget = current;
+        polling.Budget = current;
         if (!current.Low) return;
-        retryScan = Math.Max(Now + 60, current.Reset);
+        polling.PauseDiscovery(Math.Max(Now + 60, current.Reset));
         throw new FeedException("API budget low");
     }
 
@@ -207,6 +208,6 @@ public sealed partial class MonitorSession
         Summarize(Login, sources, Limits.Macs, Limits.Hosted, issues.GetValueOrDefault(Login, "")),
         Summarize(Contributor, sources, Limits.ContributorMacs, Limits.ContributorHosted,
             issues.GetValueOrDefault(Contributor, "")),
-        Limits.IncludePublic, scan != null, profile == null ? 0 : retryScan,
-        profile == null ? -1 : budget?.Remaining ?? -1, profile == null ? 0 : budget?.Reset ?? 0);
+        Limits.IncludePublic, scan != null, profile == null ? 0 : polling.DiscoveryUntil,
+        profile == null ? -1 : polling.Budget?.Remaining ?? -1, profile == null ? 0 : polling.Budget?.Reset ?? 0);
 }

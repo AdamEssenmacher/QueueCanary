@@ -40,7 +40,7 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
             {
                 var prior = previous[i];
                 try { results[i] = await Fetch(prior, ct); }
-                catch (Exception e) when (e is not OperationCanceledException)
+                catch (Exception e) when (e is not (OperationCanceledException or FeedException { SignInRequired: true }))
                 {
                     // Commit complete repositories only. An unavailable page never becomes a fresh zero.
                     results[i] = prior with { Error = Failure(e) };

@@ -43,7 +43,7 @@ struct UsageHistory: View {
                 Text("Usage history").font(.title.bold())
                 Spacer()
                 Button(model.connection.issue.isEmpty ? "Refresh" : "Retry", systemImage: "arrow.clockwise", action: model.refresh)
-                    .disabled(model.connection.refreshing || model.health.rateLimitedUntil > model.sample.second)
+                    .disabled(model.connection.refreshing)
                     .keyboardShortcut("r")
                 LimitsButton(model: model)
                 Menu {

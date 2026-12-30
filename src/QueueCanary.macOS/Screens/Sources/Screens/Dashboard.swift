@@ -352,7 +352,7 @@ struct Dashboard: View {
                     VStack {
                         Label("GitHub data unavailable", systemImage: "exclamationmark.triangle")
                         Text(model.connection.issue).font(.callout).foregroundStyle(.secondary)
-                        Button("Retry", action: model.refresh).disabled(model.health.rateLimitedUntil > sample.second)
+                        Button("Retry", action: model.refresh).disabled(model.connection.refreshing)
                     }
                 } else {
                     VStack {

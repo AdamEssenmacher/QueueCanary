@@ -75,6 +75,15 @@ internal static class ActionsFixtures
         await Settled();
         Assert(session.Connection.Current.Issue == "" && session.Jobs.Items.All(j => j.Frozen == 0),
             "A successful identity check and refresh thaw the snapshot");
+        api.TimeoutUser = true;
+        session.ToggleProject(Replay.Google.Id);
+        await Settled();
+        Assert(session.Projects.Items.Count(p => p.Watched) == 2 && session.Jobs.Items.Count == 101 &&
+            session.Jobs.Items.All(j => j.Frozen > 0) && session.Destination.Current == selected &&
+            session.Connection.Current.Issue == "GitHub timed out", "Watchlist edits retain verified jobs while offline");
+        api.TimeoutUser = false;
+        session.ToggleProject(Replay.Google.Id);
+        await Settled();
         var h = session.Health.Current;
         var tick = session.Sample.Current.Tick;
         session.Pulse(false);

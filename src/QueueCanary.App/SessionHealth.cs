@@ -30,7 +30,6 @@ public sealed partial class MonitorSession
     private readonly StateSource<SessionHealth> health = new(new(Now, 0, 0, 0, 0, 0, 0, 0, 0));
     public IOahuState<SessionHealth> Health => health;
     private readonly bool stress;
-    private int rateLimitedUntil;
     private bool suspended;
 
     private void MeasureRefresh(ProjectSample[] prior, ProjectSample[] result)
@@ -61,7 +60,7 @@ public sealed partial class MonitorSession
     {
         suspended = true;
         Stop();
-        BreakHistory();
+        StartHistorySegment();
     }
 
     private void MarkStale(string issue)
@@ -69,7 +68,6 @@ public sealed partial class MonitorSession
         samples = samples.Select(s => s with { Error = issue }).ToArray();
         foreach (var key in background.Keys.ToArray())
             background[key] = background[key].Select(s => s with { Error = issue }).ToArray();
-        nextScan = 0;
         health.Set(health.Current with { Gaps = health.Current.Gaps + 1 });
     }
 
@@ -78,8 +76,9 @@ public sealed partial class MonitorSession
         suspended = false;
         if (!connection.Current.Live) return;
         // Keep the last view and its selection, but never bridge the sleep interval.
+        nextScan = 0;
         MarkStale("Reconnecting");
-        connection.Set(connection.Current with { Issue = "Reconnecting", Refreshing = false, NextRetry = rateLimitedUntil });
+        connection.Set(connection.Current with { Issue = "Reconnecting", Refreshing = false, NextRetry = polling.WatchedUntil });
         Publish(false);
         Refresh(true);
     }

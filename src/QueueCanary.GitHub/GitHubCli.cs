@@ -43,7 +43,7 @@ public sealed class GitHubCli : IGitHubApi
                 {
                     _ when error.Contains("rate limit", StringComparison.OrdinalIgnoreCase) ||
                         error.Contains("429") => "Rate limited",
-                    _ when error.Contains("401") || error.Contains("gh auth login") => "Sign in with gh auth login",
+                    _ when error.Contains("401") || error.Contains("gh auth login") => FeedException.SignInMessage,
                     _ when error.Contains("403") || error.Contains("404") => "Access unavailable",
                     _ => "GitHub unavailable"
                 });
@@ -59,4 +59,8 @@ public sealed class GitHubCli : IGitHubApi
     }
 }
 
-public sealed class FeedException(string message) : Exception(message);
+public sealed class FeedException(string message) : Exception(message)
+{
+    internal const string SignInMessage = "Sign in with gh auth login";
+    public bool SignInRequired => Message == SignInMessage;
+}

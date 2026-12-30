@@ -26,11 +26,9 @@ public sealed partial class MonitorSession
     private static HistoryReport EmptyReport(HistoryFilter choice, string error = "") =>
         new(choice, 0, 0, 0, 0, 0, 0, 0, 0, default, new("", 0, 0, 0, 0), default, error);
 
-    public void BreakHistory()
-    {
-        historySession = Guid.NewGuid().ToString("N");
-        requestNumber++;
-    }
+    // A gap interrupts observations, but a pending report still belongs to this
+    // profile until ResetProfile or a newer report request supersedes it.
+    private void StartHistorySegment() => historySession = Guid.NewGuid().ToString("N");
 
     public void SelectHistory(HistoryFilter choice)
     {
@@ -43,7 +41,7 @@ public sealed partial class MonitorSession
     public void ClearHistory()
     {
         if (storage == null) return;
-        BreakHistory();
+        StartHistorySegment();
         clearedAt = Now;
         UpdateHistory(clear: true);
     }

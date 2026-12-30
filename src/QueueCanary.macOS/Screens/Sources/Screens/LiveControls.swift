@@ -40,7 +40,7 @@ struct SessionControls: View {
                 }
                 Button(model.connection.issue.isEmpty ? "Refresh" : "Retry", systemImage: "arrow.clockwise", action: model.refresh)
                     .keyboardShortcut("r")
-                    .disabled(model.connection.refreshing || model.health.rateLimitedUntil > model.sample.second)
+                    .disabled(model.connection.refreshing)
                 if !model.expanded {
                     Button("Demo") { model.setLive(false) }.buttonStyle(.borderless)
                 }

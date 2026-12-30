@@ -15,6 +15,21 @@ public sealed partial class MonitorSession
     private readonly ActionsFeed feed;
     private readonly ProfileStore profiles;
     private readonly Func<string, IUsageStore>? historyFor;
+
+    // Keep deadlines across account switches for the lifetime of this session.
+    private sealed class AccountPolling
+    {
+        public ApiBudget? Budget;
+        private int watchedUntil;
+        public int WatchedUntil => watchedUntil > Now ? watchedUntil : 0;
+        public int DiscoveryUntil { get; private set; }
+
+        public void PauseWatched() => watchedUntil = Math.Max(watchedUntil, Now + 300);
+        public void PauseDiscovery(int until) => DiscoveryUntil = Math.Max(DiscoveryUntil, until);
+    }
+
+    private readonly Dictionary<long, AccountPolling> accounts = [];
+    private AccountPolling polling = new();
     private MonitoringProfile? profile;
     private string Login => profile?.Account.Login ?? "";
     private string Contributor => profile?.Contributor ?? "";
@@ -44,7 +59,7 @@ public sealed partial class MonitorSession
         }
 
         history.Set(default);
-        connection.Set(new(true, false, 0, "", false, rateLimitedUntil, default));
+        connection.Set(new(true, false, 0, "", false, 0, default));
         Publish(false);
         Refresh();
     }
@@ -52,10 +67,12 @@ public sealed partial class MonitorSession
     private void ResetProfile()
     {
         profile = null;
+        polling = new();
         storage = null;
         samples = [];
         clearedAt = 0;
-        BreakHistory();
+        StartHistorySegment();
+        requestNumber++;
         filter = DefaultFilter;
         report.Set(EmptyReport(filter));
         Navigate("");
@@ -67,15 +84,17 @@ public sealed partial class MonitorSession
         ResetProfile();
         connection.Set(new(true, true, 0, "", false, 0, default));
         Publish(false);
-        if (budgetAccount != account.Id)
+        if (!accounts.TryGetValue(account.Id, out var state))
         {
-            budgetAccount = account.Id;
-            budget = null;
-            retryScan = 0;
+            state = new();
+            accounts.Add(account.Id, state);
         }
+        polling = state;
+        failures = 0;
         var next = profiles.Load(account);
         if (next == null)
         {
+            if (Now < polling.WatchedUntil) return;
             var inventory = await discovery.ListAsync(account.Login, account.Login, [], token);
             await VerifyIdentity(account, token);
             next = ProfileStore.Seed(account, inventory);
@@ -85,7 +104,7 @@ public sealed partial class MonitorSession
         storage = historyFor?.Invoke(next.HistoryKey);
         filter = new(account.Login, true, 1);
         report.Set(EmptyReport(filter));
-        samples = next.Projects.Where(p => next.Watched.Contains(p.Id)).Select(ProjectSample.Empty).ToArray();
+        RebuildWatchlist(next);
         Publish(false);
         UpdateHistory();
     }
@@ -104,14 +123,28 @@ public sealed partial class MonitorSession
         var enabled = profile.Watched.ToHashSet();
         if (!enabled.Add(id)) enabled.Remove(id);
         if (enabled.Count == 0) return;
-        profiles.Save(profile with { Watched = enabled.Order().ToArray() });
-        SetLive(true);
+        Stop();
+        profile = profile with { Watched = enabled.Order().ToArray() };
+        profiles.Save(profile);
+        StartHistorySegment();
+        ResetCoverage();
+        RebuildWatchlist(profile);
+        if (!enabled.Contains(id) && destination.Current.Repository == id) Navigate("");
+        Publish(false);
+        if (Now >= polling.WatchedUntil) Refresh(true);
+    }
+
+    private void RebuildWatchlist(MonitoringProfile current)
+    {
+        var previous = samples.ToDictionary(s => s.Project);
+        samples = current.Projects.Where(p => current.Watched.Contains(p.Id))
+            .Select(p => previous.TryGetValue(p, out var sample) ? sample : ProjectSample.Empty(p)).ToArray();
     }
 
     public void Refresh(bool manual = false)
     {
-        if (suspended || !connection.Current.Live || request != null || Now < rateLimitedUntil ||
-            (!manual && Now < connection.Current.NextRetry)) return;
+        if (suspended || !connection.Current.Live || request != null ||
+            (!manual && Now < Math.Max(polling.WatchedUntil, connection.Current.NextRetry))) return;
         request = new CancellationTokenSource();
         connection.Set(connection.Current with { Refreshing = true });
         _ = Fetch(request);
@@ -126,8 +159,21 @@ public sealed partial class MonitorSession
             token.ThrowIfCancellationRequested();
             if (profile?.Account != account) await Activate(account, token);
             token.ThrowIfCancellationRequested();
+            // Manual refresh may check for a different CLI login during a pause.
+            // Only poll repositories if the verified account has budget.
+            if (Now < polling.WatchedUntil)
+            {
+                connection.Set(connection.Current with {
+                    Refreshing = false, Issue = "Rate limited",
+                    NextRetry = Math.Max(connection.Current.NextRetry, polling.WatchedUntil)
+                });
+                Publish(false);
+                return;
+            }
             var prior = samples;
             var result = await Task.Run(() => feed.ReadWatchedAsync(prior, token), token);
+            token.ThrowIfCancellationRequested();
+            if (result.Any(s => s.Error == "Rate limited")) polling.PauseWatched();
             // gh can switch identities while the individual CLI requests are in flight.
             await VerifyIdentity(account, token);
             MeasureRefresh(prior, result);
@@ -154,16 +200,17 @@ public sealed partial class MonitorSession
         Stop();
         string issue = error is FeedException or AccountChangedException or AccountReadException
             ? error.Message : "Cannot load GitHub profile";
+        if (issue == "Rate limited") polling.PauseWatched();
+        int deadline = polling.WatchedUntil;
         if (profile != null && error is AccountReadException { Temporary: true })
         {
-            BreakHistory();
+            StartHistorySegment();
             MarkStale(issue);
         }
         else ResetProfile();
         lastAttempt = Now;
         failures = Math.Min(failures + 1, 5);
-        rateLimitedUntil = issue == "Rate limited" ? Now + 300 : 0;
-        connection.Set(new(true, false, 0, issue, false, Math.Max(Now + (15 << failures), rateLimitedUntil), default));
+        connection.Set(new(true, false, 0, issue, false, Math.Max(Now + (15 << failures), deadline), default));
         Publish(false);
     }
 
@@ -172,7 +219,7 @@ public sealed partial class MonitorSession
         int now = Now;
         if (suspended) return;
         if (visible) sample.Set(sample.Current with { Second = now, Tick = sample.Current.Tick + 1 });
-        bool low = budget is { Low: true } && budget.Reset > now;
+        bool low = polling.Budget is { Low: true } budget && budget.Reset > now;
         int interval = failures > 0 ? 0 : low ? 300 : visible ? 30 : 120;
         if (now - lastAttempt >= interval) Refresh();
     }
@@ -197,8 +244,7 @@ public sealed partial class MonitorSession
         {
             lastAttempt = now;
             failures = errors.Length == 0 ? 0 : Math.Min(failures + 1, 5);
-            rateLimitedUntil = errors.Any(s => s.Error == "Rate limited") ? now + 300 : 0;
-            retry = failures == 0 ? 0 : Math.Max(now + (15 << failures), rateLimitedUntil);
+            retry = failures == 0 ? 0 : Math.Max(now + (15 << failures), polling.WatchedUntil);
         }
         int updated = samples.Where(s => s.Fresh).Select(s => s.Observed).DefaultIfEmpty().Min();
 
@@ -213,7 +259,7 @@ public sealed partial class MonitorSession
                 source is { Fresh: false, Observed: > 0 }, source?.Observed ?? 0, source?.Error ?? "", p.Watched);
         }));
         coverage.Set(context);
-        health.Set(health.Current with { Requests = api.Requests, Failures = api.Failures, RateLimitedUntil = rateLimitedUntil });
+        health.Set(health.Current with { Requests = api.Requests, Failures = api.Failures, RateLimitedUntil = polling.WatchedUntil });
         connection.Set(new(true, !finished && request != null && connection.Current.Refreshing,
             updated, issue, usage.Checked > 0, retry, waits));
         sample.Set(new(sample.Current.Tick + 1, now, false, Login, usage.Macs, Limits.Macs, usage.Hosted,

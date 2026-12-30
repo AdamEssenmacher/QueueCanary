@@ -109,6 +109,9 @@ internal static class ProfileFixtures
             session.Jobs.Items.All(j => j.Url == ""), "Return to the offline demo");
         await session.PendingHistory;
         await DiscoveryFailures();
+        await WatchedCooldown();
+        await DiscoverySchedule();
+        await PendingClear();
         Console.WriteLine("PASS profile migration, account switching, delayed history, stable selection and empty inventory");
     }
 
@@ -124,28 +127,33 @@ internal static class ProfileFixtures
 
     private static async Task DiscoveryFailures()
     {
-        var api = new Api();
         var profiles = ProfileStore.InMemory();
         profiles.Save(profiles.Load(Original)! with { Limits = new(IncludePublic: true) });
-        var history = new History();
-        var session = new MonitorSession(profiles, _ => history, source: api);
-        session.SetLive(true);
-        await Settled(session);
-        await session.PendingHistory;
-        Check(session.Connection.Current.Updated > 0 && history.Writes > 0, "Start with a verified snapshot");
-        int writes = history.Writes;
-        api.SignOutAfterInventory = true;
-        session.ScanOwners();
-        await Settled(session);
-        await session.PendingHistory;
-        Check(session.Connection.Current.Issue.Contains("gh auth login") && session.Projects.Items.Count == 0 &&
-            session.Report.Current.AsOf == 0 && session.Report.Current.Filter.Owner == "" && history.Writes == writes,
-            "Signing out during discovery clears the profile and suppresses the scan’s final write");
+        foreach (var endpoint in new[] { "rate_limit", "user/repos", "users/", "after inventory", "repos/" })
+        {
+            var history = new History();
+            var api = new Api();
+            var monitor = new MonitorSession(profiles, _ => history, source: api);
+            monitor.SetLive(true);
+            await Settled(monitor);
+            await monitor.PendingHistory;
+            Check(monitor.Connection.Current.Updated > 0 && history.Writes > 0, "Start with a verified snapshot");
+            int writes = history.Writes;
+            api.SignOutAt = endpoint;
+            if (endpoint == "repos/") monitor.Refresh(true);
+            else monitor.ScanOwners();
+            await Settled(monitor);
+            await monitor.PendingHistory;
+            Check(monitor.Connection.Current.Issue.Contains("gh auth login") && monitor.Projects.Items.Count == 0 &&
+                !monitor.Connection.Current.PersonalAvailable && monitor.Report.Current.AsOf == 0 &&
+                monitor.Report.Current.Filter.Owner == "" && history.Writes == writes,
+                $"Sign-out at {endpoint} clears the profile and suppresses the scan’s final write");
+        }
 
         foreach (bool limitedUser in new[] { false, true })
         {
-            api = new Api { LimitBatch = true, LimitUserAfterBatch = limitedUser };
-            session = new MonitorSession(profiles, source: api);
+            var api = new Api { LimitBatch = true, LimitUserAfterBatch = limitedUser };
+            var session = new MonitorSession(profiles, source: api);
             session.SetLive(true);
             await Settled(session);
             int until = session.Coverage.Current.BlockedUntil;
@@ -171,25 +179,142 @@ internal static class ProfileFixtures
             await Settled(session);
             Check(session.Coverage.Current.BlockedUntil == 0 && session.Sample.Current.Owner == Other.Login &&
                 api.Inventories > 1, "A different account gets its own budget");
+            int inventories = api.Inventories;
+            api.Account = Original;
+            session.Refresh(true);
+            await Settled(session);
+            session.ScanOwners();
+            Check(session.Coverage.Current.BlockedUntil == until && api.Inventories == inventories,
+                "Returning to a limited account restores its discovery pause");
         }
         Console.WriteLine("PASS discovery sign-out, batch and identity rate limits, watchlist cooldown and account budget");
+    }
+
+    private static async Task WatchedCooldown()
+    {
+        var api = new Api();
+        var session = new MonitorSession(source: api);
+        session.SetLive(true);
+        await Settled(session);
+        api.LimitOahu = true;
+        session.Refresh(true);
+        await Settled(session);
+        var until = session.Health.Current.RateLimitedUntil;
+        Check(until > DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 270, "Watched pause starts");
+        int calls = api.Calls;
+        session.ToggleProject("Plugin.Firebase");
+        await Settled(session);
+        Check(session.Sample.Current.Owner == Original.Login && session.Projects.Items.Count(p => p.Watched) == 3 &&
+            session.Projects.Items.Any(p => p.Observed > 0) && session.Connection.Current.Issue.Contains("Rate limited") &&
+            api.Calls == calls, "Edit a limited watchlist in place without reading GitHub");
+        session.Refresh();
+        Check(api.Calls == calls, "Automatic refresh obeys the watched pause");
+        session.Refresh(true);
+        await Settled(session);
+        Check(api.Calls == calls + 1 && session.Health.Current.RateLimitedUntil == until,
+            "Manual refresh checks only identity when the same account is paused");
+
+        api.LimitOahu = false;
+        api.Account = Other;
+        session.Refresh(true);
+        await Settled(session);
+        Check(session.Sample.Current.Owner == Other.Login && session.Connection.Current.Updated > 0 &&
+            session.Health.Current.RateLimitedUntil == 0, "An account switch bypasses only the previous account’s pause");
+        api.Account = Original;
+        calls = api.Calls;
+        session.Refresh(true);
+        await Settled(session);
+        Check(session.Health.Current.RateLimitedUntil == until && session.Connection.Current.NextRetry >= until &&
+            session.Sample.Current.Owner == Original.Login && session.Projects.Items.Count(p => p.Watched) == 3 &&
+            session.Connection.Current.Issue.Contains("Rate limited") && api.Calls == calls + 1,
+            "Returning to the paused account loads its settings without polling repositories");
+        Console.WriteLine("PASS watchlist edits and identity-only refresh during per-account cooldowns");
+    }
+
+    private static async Task DiscoverySchedule()
+    {
+        var api = new Api { TimeoutAfterInventory = true };
+        var session = new MonitorSession(source: api);
+        session.SetLive(true);
+        await Settled(session);
+        Check(session.Connection.Current.Issue == "GitHub timed out" && api.Inventories == 1,
+            "Identity timed out after discovery");
+        session.Refresh(true);
+        await Settled(session);
+        Check(session.Connection.Current.Issue == "" && api.Inventories == 1,
+            "Watched recovery does not immediately repeat a failed owner scan");
+
+        api = new Api { LimitOahu = true, TimeoutAfterInventory = true };
+        session = new MonitorSession(source: api);
+        session.SetLive(true);
+        await Settled(session);
+        Check(session.Connection.Current.Issue == "GitHub timed out" &&
+            session.Health.Current.RateLimitedUntil > DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 270 &&
+            session.Connection.Current.NextRetry >= session.Health.Current.RateLimitedUntil,
+            "Scan timeout cannot shorten a watched rate limit");
+        Console.WriteLine("PASS scan backoff and overlapping watched rate limits");
+    }
+
+    private static async Task PendingClear()
+    {
+        var api = new Api();
+        var history = new History { HasSample = true };
+        var session = new MonitorSession(historyFor: _ => history, source: api);
+        session.SetLive(true);
+        await Settled(session);
+        await session.PendingHistory;
+        await WaitForSamples(1);
+        history.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            session.ClearHistory();
+            await history.ClearStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            api.IdentityFailure = "Rate limited";
+            session.Refresh(true);
+            await Settled(session);
+            Check(session.Sample.Current.Owner == Original.Login && session.Connection.Current.Issue == "Rate limited",
+                "A temporary identity failure keeps the current account");
+        }
+        finally { history.Gate.SetResult(); }
+        await session.PendingHistory;
+        await WaitForSamples(0);
+        Check(history.Clears == 1, "The held clear ran once");
+        Console.WriteLine("PASS pending clear report survives a temporary identity failure");
+
+        async Task WaitForSamples(int expected)
+        {
+            for (int i = 0; i < 200; i++)
+            {
+                var report = session.Report.Current;
+                if (report.AsOf > 0 && report.Filter.Owner == Original.Login && report.Samples == expected) return;
+                await Task.Delay(10);
+            }
+            throw new TimeoutException($"Expected {expected} samples in the active report");
+        }
     }
 
     private sealed class History : IUsageStore
     {
         public TaskCompletionSource? Gate;
         public int Clears, Writes;
+        public bool HasSample;
+        public readonly TaskCompletionSource ClearStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly HashSet<string> Owners = [];
         public void Append(HistoryBatch batch)
         {
             Writes++;
             Owners.UnionWith(batch.Owners.Select(o => o.Owner));
         }
-        public void Clear() => Clears++;
+        public void Clear()
+        {
+            Clears++;
+            HasSample = false;
+            ClearStarted.TrySetResult();
+        }
         public HistoryData Read(string owner, bool mac, int from, int to)
         {
             Gate?.Task.Wait(TimeSpan.FromSeconds(10));
-            return new([], []);
+            return new(HasSample ? [new(to, "one", true, 1, 0, 5)] : [], []);
         }
     }
 
@@ -199,7 +324,8 @@ internal static class ProfileFixtures
         public string[] Repositories = ["e", "a", "b", "c", "d"];
         public bool SwitchDuringRead, SwitchDuringDiscovery, SignedOut;
         public int Calls, Inventories, ContributorInventories;
-        public bool SignOutAfterInventory, LimitBatch, LimitUserAfterBatch;
+        public bool LimitBatch, LimitUserAfterBatch, LimitOahu, TimeoutAfterInventory;
+        public string? SignOutAt, IdentityFailure;
         private bool limited;
 
         public Task<JsonElement> GetAsync(string path, CancellationToken token)
@@ -207,7 +333,14 @@ internal static class ProfileFixtures
             Interlocked.Increment(ref Calls);
             token.ThrowIfCancellationRequested();
             static Task<JsonElement> Json(object value) => Task.FromResult(JsonSerializer.SerializeToElement(value));
-            if (SignedOut) throw new FeedException("Sign in with gh auth login");
+            if (path == "user" && IdentityFailure is string issue)
+            {
+                IdentityFailure = null;
+                throw new FeedException(issue);
+            }
+            if (LimitOahu && path.Contains("/oahu/actions/")) throw new FeedException("Rate limited");
+            if (SignedOut || (SignOutAt != null && path.StartsWith(SignOutAt)))
+                throw new FeedException("Sign in with gh auth login");
             if (path == "user" && limited && LimitUserAfterBatch) throw new FeedException("Rate limited");
             if (path == "user") return Json(new { login = Account.Login, id = Account.Id });
             if (path == "rate_limit")
@@ -216,7 +349,8 @@ internal static class ProfileFixtures
             if (path.StartsWith("user/repos"))
             {
                 Inventories++;
-                if (SignOutAfterInventory) SignedOut = true;
+                if (SignOutAt == "after inventory") SignedOut = true;
+                if (TimeoutAfterInventory) IdentityFailure = "GitHub timed out";
                 if (LimitBatch) return Json(new[] { new { name = "limited", owner = new { login = Account.Login } } });
             }
             if (path.Contains("/limited/actions/"))
