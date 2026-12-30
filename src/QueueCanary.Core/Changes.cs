@@ -69,9 +69,12 @@ public sealed record Change(string Id, Repository Project, string Title, string 
 
     // The same workflow can run again on a commit, for example after reopening a pull request.
     // Its latest run decides, unless that run was skipped and an earlier one was not.
+    // Push and pull request runs both count, unless the later one replaced a cancelled one.
     private static Workflow[] Deciding(Workflow[] newestFirst) =>
         newestFirst.GroupBy(r => (r.WorkflowId, r.Name, r.Origin.Event))
-            .Select(g => g.FirstOrDefault(r => r.Active || r.Conclusion != "skipped") ?? g.First()).ToArray();
+            .Select(g => g.FirstOrDefault(r => r.Active || r.Conclusion != "skipped") ?? g.First())
+            .Where(r => r.Conclusion != "cancelled" || !newestFirst.Any(later => later.Id > r.Id &&
+                (later.WorkflowId, later.Name) == (r.WorkflowId, r.Name) && later.Conclusion != "skipped")).ToArray();
 
     // Both report the pull request's own branch and commit.
     private static bool IsPull(Workflow run) => run.Origin.Event is "pull_request" or "pull_request_target";

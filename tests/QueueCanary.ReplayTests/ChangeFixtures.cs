@@ -133,6 +133,19 @@ internal static class ChangeFixtures
             Assert(again is { Status: ChangeStatus.Running, Active: true }, $"A repeat in progress replaces {trigger} {first.Result}");
         }
 
+        // One workflow can run for both the push and its pull request. A later run replaces a cancelled one.
+        foreach (var first in results)
+        foreach (var second in results)
+        {
+            var expected = first.Result == "cancelled" && second.Result != "skipped" ? second.Status
+                : severity.First(x => x == first.Status || x == second.Status);
+            foreach (var (one, two) in new[] { ("push", "pull_request"), ("pull_request", "push") })
+                Assert(Group([Item(1, one, conclusion: first.Result), Item(2, two, conclusion: second.Result)]).Single().Status
+                    == expected, $"{one} {first.Result} then {two} {second.Result}");
+        }
+        Assert(Group([Item(1, "push", conclusion: "cancelled"), Item(2, "pull_request", workflow: "Lint")]).Single().Status
+            == ChangeStatus.Cancelled, "Another workflow does not replace a cancelled one");
+
         // The person who started the commit's work owns it, not whoever triggered something later.
         Assert(Group([Item(1, "pull_request"), Item(2, "pull_request", actor: "helper", workflow: "Label")]).Single().Mine,
             "A later trigger by someone else keeps my change mine");
@@ -236,6 +249,27 @@ internal static class ChangeFixtures
                 $"An approved run ends in {result}");
         }
 
+        // An optional reread must not discard a complete refresh.
+        sample = ProjectSample.Empty(Replay.Oahu);
+        await Next("3,1", failed, passed);
+        time.Now = time.Now.AddMinutes(2);
+        api.RereadError = "GitHub timed out";
+        Assert((await Next("9,3", rerun, passed, other)).Status == ChangeStatus.Failed, "A failed reread keeps the last known result");
+        time.Now = time.Now.AddMinutes(2);
+        api.RereadError = "";
+        Assert((await Next("9,3", rerun, passed, other)).Status == ChangeStatus.Passed, "The next check tries again");
+
+        // A rate limit still has to pause polling.
+        sample = ProjectSample.Empty(Replay.Oahu);
+        await Next("3,1", failed, passed);
+        time.Now = time.Now.AddMinutes(2);
+        api.RereadError = "Rate limited";
+        api.Page = [9, 3];
+        api.Runs = [failed, passed, other];
+        var limited = (await feed.RefreshAsync(Me, [sample], CancellationToken.None)).Single();
+        Assert(limited.Error == "Rate limited", "Report a rate limit during a reread");
+        api.RereadError = "";
+
         // More unsuccessful runs than one check rereads. Every one gets its turn.
         sample = ProjectSample.Empty(Replay.Oahu);
         var many = Enumerable.Range(1, 12).Select(i => failed with { Id = i, Name = $"W{i}" }).ToArray();
@@ -273,6 +307,7 @@ internal static class ChangeFixtures
         public PageRun[] Runs = [];
         public long[] Page = [];
         public readonly List<long> Reads = [];
+        public string RereadError = "";
 
         public Task<JsonElement> GetAsync(string path, CancellationToken cancellation)
         {
@@ -295,6 +330,7 @@ internal static class ChangeFixtures
             if (long.TryParse(path[(path.LastIndexOf('/') + 1)..], out long id) && path.EndsWith($"/runs/{id}"))
             {
                 Reads.Add(id);
+                if (RereadError.Length > 0) throw new FeedException(RereadError);
                 return Json(Run(Runs.SingleOrDefault(r => r.Id == id) ?? throw new FeedException("Access unavailable")));
             }
             var run = Runs.Single(r => path.Contains($"/runs/{r.Id}/"));
