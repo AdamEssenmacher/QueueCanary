@@ -110,6 +110,7 @@ internal static class ProfileFixtures
         await session.PendingHistory;
         await BatchSwitch();
         await BatchTimeout();
+        await FailedDiscoveryReads();
         await BudgetSwitch();
         await ActivationBackoff();
         await DiscoveryFailures();
@@ -205,6 +206,65 @@ internal static class ProfileFixtures
             }
         }
         Console.WriteLine("PASS watched and discovery rate limits survive temporary identity failures");
+    }
+
+    private static async Task FailedDiscoveryReads()
+    {
+        foreach (string endpoint in new[] { "user/repos", "rate_limit", "users/" })
+        foreach (string outcome in new[] { "switch", "timeout", "same" })
+        {
+            var api = new Api();
+            var profiles = ProfileStore.InMemory();
+            profiles.Save(profiles.Load(Original)! with { Limits = new(IncludePublic: true) });
+            var history = new History();
+            var session = new MonitorSession(profiles, key => key == Original.Login ? history : new History(), source: api);
+            session.SetLive(true);
+            await Settled(session);
+            await session.PendingHistory;
+            int writes = history.Writes;
+            api.FailedRead = (endpoint, outcome);
+            session.ScanOwners();
+            await Settled(session);
+            await session.PendingHistory;
+            Check(api.FailedRead == null, $"Reached the requested {endpoint} failure");
+            if (outcome == "switch")
+            {
+                Check(session.Sample.Current.Owner == Other.Login && history.Writes == writes,
+                    $"Discard the previous profile’s scan on a switch during failed {endpoint}");
+                api.Account = Original;
+                session.Refresh(true);
+                await Settled(session);
+                int before = api.Inventories;
+                session.ScanOwners();
+                await Settled(session);
+                Check(session.Sample.Current.Owner == Original.Login && session.Coverage.Current.BlockedUntil == 0 &&
+                    api.Inventories > before, $"No inherited pause on return after failed {endpoint}");
+            }
+            else
+            {
+                Check(session.Sample.Current.Owner == Original.Login &&
+                    session.Coverage.Current.BlockedUntil > session.Sample.Current.Second + 270 &&
+                    session.Health.Current.RateLimitedUntil == 0, $"Keep only the discovery pause for {endpoint} ({outcome})");
+                if (outcome == "timeout")
+                    Check(session.Connection.Current.Issue == "GitHub timed out" && history.Writes == writes,
+                        $"Do not write unverified {endpoint} history");
+                else
+                    Check(session.Connection.Current.Issue == "" && history.Writes == writes + 1,
+                        $"Verified {endpoint} failure records the coverage gap");
+            }
+        }
+
+        var seed = new Api { Account = Other, FailedRead = ("user/repos", "switch") };
+        var firstLaunch = new MonitorSession(source: seed);
+        firstLaunch.SetLive(true);
+        await Settled(firstLaunch);
+        Check(firstLaunch.Connection.Current.Issue.Contains("account changed"), "Reject a switched initial inventory");
+        seed.Account = Other;
+        firstLaunch.Refresh(true);
+        await Settled(firstLaunch);
+        Check(firstLaunch.Sample.Current.Owner == Other.Login && firstLaunch.Connection.Current.Updated > 0,
+            "A failed first inventory must not pause the previous login");
+        Console.WriteLine("PASS failed inventory and budget reads verify identity, cooldowns and history");
     }
 
     private static async Task BudgetSwitch()
@@ -460,6 +520,7 @@ internal static class ProfileFixtures
         public string[] Repositories = ["e", "a", "b", "c", "d"];
         public bool SwitchDuringRead, SwitchDuringDiscovery, SignedOut;
         public int Calls, Inventories, ContributorInventories, SwitchAtBudget;
+        public (string Endpoint, string Outcome)? FailedRead;
         private int budgetChecks;
         public bool LimitBatch, LimitUserAfterBatch, LimitOahu, TimeoutAfterInventory, TimeoutAfterLimit;
         public string? SignOutAt, IdentityFailure, SwitchOnLimitedProject;
@@ -485,6 +546,13 @@ internal static class ProfileFixtures
                 throw new FeedException("Sign in with gh auth login");
             if (path == "user" && limited && LimitUserAfterBatch) throw new FeedException("Rate limited");
             if (path == "user") return Json(new { login = Account.Login, id = Account.Id });
+            if (FailedRead is { } failure && path.StartsWith(failure.Endpoint, StringComparison.Ordinal))
+            {
+                FailedRead = null;
+                if (failure.Outcome == "switch") Account = Account == Original ? Other : Original;
+                if (failure.Outcome == "timeout") IdentityFailure = "GitHub timed out";
+                throw new FeedException("Rate limited");
+            }
             if (path == "rate_limit")
             {
                 if (++budgetChecks == SwitchAtBudget) Account = Other;

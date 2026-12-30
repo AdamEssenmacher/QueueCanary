@@ -89,8 +89,8 @@ public sealed partial class MonitorSession
                 try
                 {
                     await CheckBudget(account, token);
-                    var inventory = await Task.Run(() => discovery.ListAsync(account.Login, owner, watched, token), token);
-                    await VerifyIdentity(account, token);
+                    var inventory = await ReadVerified(account,
+                        () => discovery.ListAsync(account.Login, owner, watched, token), polling.PauseDiscovery, token);
                     var prior = background.GetValueOrDefault(owner, []).ToDictionary(p => p.Project.Id,
                         StringComparer.OrdinalIgnoreCase);
                     var current = inventory.Select(p => prior.TryGetValue(p.Id, out var old) && p == old.Project
@@ -122,7 +122,8 @@ public sealed partial class MonitorSession
                                 for (int i = 0; i < retry.Length; i++) result[retry[i]] = retried[i];
                             }
                         }
-                        bool limited = await VerifyBatch(account, result, polling.PauseDiscovery, token);
+                        bool limited = result.Any(s => s.Error == "Rate limited");
+                        await VerifyIdentity(account, token, limited ? polling.PauseDiscovery : null);
                         for (int i = 0; i < indices.Length; i++) current[indices[i]] = result[i];
                         processed += result.Length;
                         Publish(false);
@@ -149,7 +150,6 @@ public sealed partial class MonitorSession
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (e is FeedException { Message: "Rate limited" }) polling.PauseDiscovery(Now + 300);
                     issues[owner] = e is FeedException ? e.Message : "Discovery unavailable";
                     if (background.TryGetValue(owner, out var previous))
                         background[owner] = previous.Select(s => s with { Error = issues[owner] }).ToArray();
@@ -182,9 +182,7 @@ public sealed partial class MonitorSession
 
     private async Task CheckBudget(GitHubAccount account, CancellationToken token)
     {
-        var current = await Task.Run(() => discovery.BudgetAsync(token), token);
-        // A low budget can end the scan before inventory or job verification.
-        await VerifyIdentity(account, token);
+        var current = await ReadVerified(account, () => discovery.BudgetAsync(token), polling.PauseDiscovery, token);
         polling.Budget = current;
         if (!current.Low) return;
         polling.PauseDiscovery(Math.Max(Now + 60, current.Reset));

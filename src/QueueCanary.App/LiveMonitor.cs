@@ -99,8 +99,8 @@ public sealed partial class MonitorSession
         if (next == null)
         {
             if (Now < polling.WatchedUntil) return;
-            var inventory = await discovery.ListAsync(account.Login, account.Login, [], token);
-            await VerifyIdentity(account, token);
+            var inventory = await ReadVerified(account, () => discovery.ListAsync(account.Login, account.Login, [], token),
+                polling.PauseWatched, token);
             next = ProfileStore.Seed(account, inventory);
             profiles.Save(next);
         }
@@ -114,30 +114,39 @@ public sealed partial class MonitorSession
         UpdateHistory();
     }
 
-    private async Task VerifyIdentity(GitHubAccount account, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        var current = await GitHubAccount.ReadAsync(api, token);
-        token.ThrowIfCancellationRequested();
-        if (current != account) throw new AccountChangedException();
-    }
-
-    private async Task<bool> VerifyBatch(GitHubAccount account, ProjectSample[] batch,
+    // The CLI account can change while a request is running. Verify failed reads
+    // too, before propagating an error that could pause polling or record a gap.
+    private async Task<T> ReadVerified<T>(GitHubAccount account, Func<Task<T>> read,
         Action<int> pause, CancellationToken token)
     {
-        bool limited = batch.Any(s => s.Error == "Rate limited");
-        int until = Now + 300;
-        try { await VerifyIdentity(account, token); }
-        catch (AccountReadException error) when (limited && error.Temporary && profile?.Account == account)
+        T result;
+        try { result = await Task.Run(read, token); }
+        catch (Exception error) when (error is not (OperationCanceledException or AccountReadException
+            or AccountChangedException or FeedException { SignInRequired: true }))
         {
-            // Keep only the pause for the retained profile. Never publish unverified rows.
-            token.ThrowIfCancellationRequested();
-            pause(until);
+            await VerifyIdentity(account, token, error is FeedException { Message: "Rate limited" } ? pause : null);
             throw;
         }
-        // A confirmed switch, sign-out or cancellation bypasses both pause paths.
-        if (limited) pause(until);
-        return limited;
+        await VerifyIdentity(account, token);
+        return result;
+    }
+
+    private async Task VerifyIdentity(GitHubAccount account, CancellationToken token, Action<int>? pendingPause = null)
+    {
+        token.ThrowIfCancellationRequested();
+        int until = Now + 300;
+        GitHubAccount current;
+        try { current = await GitHubAccount.ReadAsync(api, token); }
+        catch (AccountReadException error) when (error.Temporary && profile?.Account == account)
+        {
+            // Retain only the cooldown if identity temporarily cannot be confirmed.
+            token.ThrowIfCancellationRequested();
+            pendingPause?.Invoke(until);
+            throw;
+        }
+        token.ThrowIfCancellationRequested();
+        if (current != account) throw new AccountChangedException();
+        pendingPause?.Invoke(until);
     }
 
     public void ToggleProject(string id)
@@ -194,7 +203,8 @@ public sealed partial class MonitorSession
             }
             var prior = samples;
             var result = await Task.Run(() => feed.ReadWatchedAsync(prior, token), token);
-            await VerifyBatch(account, result, polling.PauseWatched, token);
+            bool limited = result.Any(s => s.Error == "Rate limited");
+            await VerifyIdentity(account, token, limited ? polling.PauseWatched : null);
             MeasureRefresh(prior, result);
             samples = result;
             Publish(true);
