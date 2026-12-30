@@ -466,7 +466,16 @@ internal static partial class ProfileFixtures
         public void Finish(long id, string conclusion) =>
             Runs = Runs.Select(r => r.Id == id ? r with { Conclusion = conclusion, Updated = clock.Seconds } : r).ToArray();
 
+        /// Delays a response that GitHub has already produced.
+        public Func<string, Task?>? Hold;
         public Task<JsonElement> GetAsync(string path, CancellationToken token)
+        {
+            var response = Respond(path);
+            return Hold?.Invoke(path) is { } held ? After(held, response) : response;
+            static async Task<JsonElement> After(Task held, Task<JsonElement> response) { await held; return await response; }
+        }
+
+        private Task<JsonElement> Respond(string path)
         {
             paths.Enqueue(path);
             static Task<JsonElement> Json(object value) => Task.FromResult(JsonSerializer.SerializeToElement(value));
@@ -488,8 +497,8 @@ internal static partial class ProfileFixtures
             };
             if (path.Contains("created="))
             {
-                if (ListFailure is { } failure) throw new FeedException(failure);
                 Lists++;
+                if (ListFailure is { } failure) throw new FeedException(failure);
                 BeforeList?.Invoke();
                 var page = int.Parse(path[(path.LastIndexOf('=') + 1)..]);
                 var all = !Listed ? [] : Runs.Where(r => r.Conclusion != null && !Deleted.Contains(r.Id)).OrderByDescending(r => r.Id).ToArray();

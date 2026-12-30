@@ -152,7 +152,7 @@ public sealed partial class UsageStore(string path, string account) : IUsageStor
             DELETE FROM waits WHERE account=$account;
             DELETE FROM runner_waits WHERE account=$account;
             DELETE FROM pending WHERE account=$account;
-            UPDATE baselines SET at=max(at,$at) WHERE account=$account;
+            DELETE FROM baselines WHERE account=$account;
             DELETE FROM saved_runs WHERE account=$account;
             DELETE FROM saved_jobs WHERE account=$account;
             DELETE FROM alerts WHERE account=$account;

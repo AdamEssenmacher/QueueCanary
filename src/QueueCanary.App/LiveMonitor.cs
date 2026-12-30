@@ -168,7 +168,10 @@ public sealed partial class MonitorSession
         bool watching = enabled.Add(id);
         if (!watching) enabled.Remove(id);
         if (enabled.Count == 0) return;
+        // Watching a repository again starts fresh, even if no refresh ran in between.
+        if (watching) baselines[BaselineKey(project)] = Now;
         caughtUp.Remove(BaselineKey(project));
+        catchUpAfter.Remove(BaselineKey(project));
         Stop();
         profile = profile with { Watched = enabled.Order().ToArray() };
         profiles.Save(profile);

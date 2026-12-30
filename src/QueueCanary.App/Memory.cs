@@ -32,6 +32,7 @@ public sealed partial class MonitorSession
         rechecked.Clear();
         StopCatchUp();
         caughtUp.Clear();
+        catchUpAfter.Clear();
         askJobsAt.Clear();
         unsavedWaits.Clear();
         measured.Clear();

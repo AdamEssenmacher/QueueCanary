@@ -48,10 +48,18 @@ internal static partial class ProfileFixtures
         api.Created = clock.Seconds - 36000;
         job = await Read(ProjectSample.Empty(Replay.Oahu), "in_progress", clock.Seconds - 60);
         Check(RunnerWait.From(job) == null, "Record nothing for a job first seen running after a break");
-        await Read(ProjectSample.Empty(Replay.Oahu) with { Observed = clock.Seconds - 30, Error = "" }, "in_progress", clock.Seconds - 60);
+        await Read(ProjectSample.Empty(Replay.Oahu) with { Started = clock.Seconds - 38, Observed = clock.Seconds - 30, Error = "" }, "in_progress", clock.Seconds - 60);
         Check(RunnerWait.From(last!.Jobs.Single()) == null, "Nor for one the last check should have seen");
+        api.Created = clock.Seconds - 34;
+        await Read(ProjectSample.Empty(Replay.Oahu) with { Started = clock.Seconds - 38, Observed = clock.Seconds - 30, Error = "" }, "in_progress", clock.Seconds - 25);
+        Check(RunnerWait.From(last!.Jobs.Single())!.Seconds == 9, "A job created during the last check may have missed its lists");
+        int began = clock.Seconds;
+        api.OnRead = () => clock.Advance(1);
+        await Read(ProjectSample.Empty(Replay.Oahu), "queued");
+        api.OnRead = null;
+        Check(last!.Started == began && last.Observed > began, "Remember when a check began");
         api.Created = clock.Seconds - 20;
-        await Read(ProjectSample.Empty(Replay.Oahu) with { Observed = clock.Seconds - 30, Error = "" }, "in_progress", clock.Seconds - 15);
+        await Read(ProjectSample.Empty(Replay.Oahu) with { Started = clock.Seconds - 38, Observed = clock.Seconds - 30, Error = "" }, "in_progress", clock.Seconds - 15);
         Check(RunnerWait.From(last!.Jobs.Single())!.Seconds == 5, "A quick start between two checks counts");
         Console.WriteLine("PASS queue times from GitHub, across slow checks, sleep and approvals");
     }
@@ -63,8 +71,10 @@ internal static partial class ProfileFixtures
         public string Status = "";
         public int Created;
         public int? Started;
+        public Action? OnRead;
         public Task<JsonElement> GetAsync(string path, CancellationToken token)
         {
+            OnRead?.Invoke();
             static Task<JsonElement> Json(object value) => Task.FromResult(JsonSerializer.SerializeToElement(value));
             static string? Time(int? at) => at is int t ? DateTimeOffset.FromUnixTimeSeconds(t).ToString("yyyy-MM-ddTHH:mm:ssZ") : null;
             bool done = Status == "completed";
@@ -146,6 +156,40 @@ internal static partial class ProfileFixtures
         await QuietSession(session);
         Check(api.Lists > lists && Row(session, "asleep") is { Status: "Failed" } && session.IsUnseenFailure(7), "Find what finished during sleep");
 
+        // A list that fails after waking still waits ten minutes.
+        session.Suspend(); clock.Advance(900);
+        api.ListFailure = "GitHub timed out";
+        lists = api.Lists;
+        session.Resume();
+        await QuietSession(session);
+        int tried = api.Lists;
+        for (int i = 0; i < 3; i++) { clock.Advance(30); await Refresh(session); }
+        Check(tried > lists && api.Lists == tried, "Do not repeat a failed list on every refresh after waking");
+        api.ListFailure = null;
+        clock.Advance(600);
+        await Refresh(session);
+        Check(api.Lists > tried, "Retry it after ten minutes");
+
+        // GitHub deletes a run while its jobs are still loading.
+        session.Suspend(); clock.Advance(900);
+        api.Runs = [.. api.Runs, new(8, "vanished", "failure", Updated: clock.Seconds - 60)];
+        api.Hidden.Add(8);
+        var held = new TaskCompletionSource();
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.Hold = p => { if (!p.Contains("/runs/8/") || !p.Contains("/jobs?")) return null; asked.TrySetResult(); return held.Task; };
+        session.Resume();
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Check(Row(session, "vanished") != null, "It appears before its jobs load");
+        api.Deleted.Add(8);
+        clock.Advance(30);
+        session.Refresh(true);
+        await Settled(session);
+        Check(Row(session, "vanished") == null, "The next refresh finds it deleted");
+        api.Hold = null;
+        held.SetResult();
+        await QuietSession(session);
+        Check(Row(session, "vanished") == null && Saved(8) == null, "Late jobs do not bring it back");
+
         // Many failures at once load a few at a time, newest first.
         session.Suspend(); clock.Advance(900);
         api.Runs = [.. api.Runs, .. Enumerable.Range(20, 12).Select(n => new ApiRun(n, $"burst{n}", "failure", Updated: clock.Seconds - 100 + n))];
@@ -181,6 +225,14 @@ internal static partial class ProfileFixtures
         await QuietSession(session);
         Check(Row(session, "unwatched") is { Status: "Failed" } && !session.IsUnseenFailure(40) && !session.IsUnseenFailure(7),
             "Failures from before a repository was watched are not news");
+        // The same when no refresh runs in between, as during a rate limit.
+        session.ToggleProject("oahu");
+        clock.Advance(600);
+        api.Runs = [.. api.Runs, new(47, "paused", "failure", Updated: clock.Seconds - 60)];
+        api.Hidden.Add(47);
+        session.ToggleProject("oahu");
+        await QuietSession(session);
+        Check(Row(session, "paused") is { Status: "Failed" } && !session.IsUnseenFailure(47), "Also without a refresh in between");
         session.Stop();
         session = await Open();
         Check(!session.IsUnseenFailure(40), "A restart remembers where each repository starts");
@@ -252,6 +304,9 @@ internal static partial class ProfileFixtures
         session = await Open();
         Check(store.Load(clock.Seconds).Runs.Single().Run.Id == 43 && session.IsUnseenFailure(43), "Also after a restart");
         session.Stop();
+        Check(store.Load(clock.Seconds).Baselines.Length > 0, "Save where each repository starts");
+        store.Clear(clock.Seconds);
+        Check(store.Load(clock.Seconds).Baselines.Length == 0, "Clearing leaves no repository names");
         Console.WriteLine("PASS runs missed while closed, asleep, offline or in a burst, and which failures are news");
     });
 }

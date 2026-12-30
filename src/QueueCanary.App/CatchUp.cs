@@ -9,6 +9,8 @@ public sealed partial class MonitorSession
 {
     private const int CatchUpSeconds = 3600, CatchUpSoonSeconds = 600, MissedFailuresPerPass = 5;
     private readonly Dictionary<string, int> caughtUp = [];
+    // The earliest time to list a repository again, whether or not the last try worked.
+    private readonly Dictionary<string, int> catchUpAfter = [];
     // When to ask for a failed attempt's jobs again. Never, once GitHub has answered: some have none.
     private readonly Dictionary<(long, int), int> askJobsAt = [];
     // When each watched repository started counting. Earlier failures are old news.
@@ -36,8 +38,8 @@ public sealed partial class MonitorSession
         PendingCatchUp = CatchUp(catching, profile.Account, due);
     }
 
-    private bool CatchUpDue(string key) => !caughtUp.TryGetValue(key, out int last) ||
-        Now - last >= (resumedAt > last ? CatchUpSoonSeconds : CatchUpSeconds);
+    private bool CatchUpDue(string key) => Now >= catchUpAfter.GetValueOrDefault(key) &&
+        (!caughtUp.TryGetValue(key, out int last) || resumedAt > last || Now - last >= CatchUpSeconds);
 
     private SavedRun[] MissedFailures()
     {
@@ -50,8 +52,7 @@ public sealed partial class MonitorSession
     private async Task CatchUp(CancellationTokenSource operation, GitHubAccount account, Repository[] due)
     {
         var token = operation.Token;
-        // Until it succeeds, try again in ten minutes.
-        foreach (var project in due) caughtUp[BaselineKey(project)] = Now - CatchUpSeconds + CatchUpSoonSeconds;
+        foreach (var project in due) catchUpAfter[BaselineKey(project)] = Now + CatchUpSoonSeconds;
         try
         {
             await CheckBudget(account, token);
@@ -75,7 +76,8 @@ public sealed partial class MonitorSession
             foreach (var (failure, jobs) in failures.Zip(loaded))
             {
                 askJobsAt[(failure.Run.Id, failure.Run.Attempt)] = jobs == null ? Now + CatchUpSoonSeconds : int.MaxValue;
-                if (jobs == null) continue;
+                // A watched refresh may have found the run deleted meanwhile.
+                if (jobs == null || deleted.Contains(failure.Run.Id)) continue;
                 Keep(failure with { Jobs = Savable(jobs) });
             }
             SaveCaughtUp();

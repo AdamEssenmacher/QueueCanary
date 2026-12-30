@@ -8,6 +8,8 @@ public sealed record ProjectSample(Repository Project, int Observed, Job[] Jobs,
     WaitingRun[] Waiting, string Error = "", int CheckedWaits = 0)
 {
     public bool Fresh => Error.Length == 0;
+    /// When this refresh began. Observed is when it ended, and work can appear in between.
+    public int Started { get; init; }
     /// Every run read in this sample, including finished runs whose jobs were not loaded.
     public Workflow[] Runs { get; init; } = [];
     /// The last retained run that was reread, so the next check continues below it.
@@ -64,6 +66,7 @@ public sealed partial class ActionsFeed(IGitHubApi api, TimeProvider clock)
 
     internal async Task<ProjectSample> Fetch(ProjectSample prior, CancellationToken token)
     {
+        int began = Now;
         var project = prior.Project;
         var path = $"repos/{project.Owner}/{project.Id}/actions/runs";
         var active = new Dictionary<(long, int), Workflow>();
@@ -179,13 +182,13 @@ public sealed partial class ActionsFeed(IGitHubApi api, TimeProvider clock)
             {
                 string id = Job.Key(project, run.Id, run.Attempt, item.GetProperty("id").GetInt64());
                 var job = ReadJob(project, run, item, observed, previous.GetValueOrDefault(id),
-                    prior.Fresh && observed - prior.Observed <= HistoryAnalysis.MaxGap ? prior.Observed : null);
+                    prior.Fresh && observed - prior.Observed <= HistoryAnalysis.MaxGap ? prior.Started : null);
                 if (project.Watched || job.Status != JobStatus.Completed) jobs[id] = job;
             }
         }
         return new(project, Now, jobs.Values.ToArray(), active.Values.ToArray(), waiting.ToArray(),
             CheckedWaits: checkWaits ? Now : prior.CheckedWaits) {
-                Runs = seen, Reread = stale.Length > 0 ? stale[^1].Id : prior.Reread,
+                Started = began, Runs = seen, Reread = stale.Length > 0 ? stale[^1].Id : prior.Reread,
                 Deleted = deleted.ToArray(), Rechecked = rechecked.ToArray()
             };
     }
