@@ -43,7 +43,8 @@ A change is all the workflow runs that belong to the same pull request or push.
 - **Why the number is only a label:** in live samples from December 2026, GitHub reported it for open pull requests and left it out for closed ones. Grouping by number would split a change when it closed. The app remembers a number it has already seen.
 - **New pushes:** the row for a pull request follows its newest commit. Only that commit's latest attempts decide the result. Older runs that are still going stay inside the change because they still hold runners.
 - **Mine:** the signed-in account started the newest commit's work, including through a coding agent that uses it. Re-running someone else's change doesn't make it mine. Scheduled runs are never mine, because GitHub credits them to whoever last edited the schedule. Everything else is folded into one line unless it holds a runner that the user's work needs.
-- **Finished:** no run in the change is active for two checks in a row. This avoids announcing a result while a follow-up workflow is about to start.
+- **Finished:** no run in the change is queued, running or about to start for two checks in a row. This avoids announcing a result while a follow-up workflow is about to start. A run held for approval doesn't delay the result. If nothing failed and only approvals remain, the change shows "Needs approval" instead of passed.
+- **Fixed:** every workflow that failed has since passed for the same pull request, or on the same branch when there is no pull request. A later push counts even though it is its own change.
 - **Known limit:** two pull requests that reuse one branch name can appear as one change while runs from both are loaded.
 
 Grouping is for display only. Capacity still counts individual jobs, under the owner of each run.
@@ -54,8 +55,8 @@ The menu bar icon stays quiet unless the user might want to act.
 
 | Situation | Bird | Notification | Clears when |
 |---|---|---|---|
-| My change failed | Red, "Peerless failed" | Once, when the change finishes | I open it, re-run it or push again |
-| My job is waiting longer than usual | Orange, "Waiting 8m" | Once per change | The job starts or is cancelled |
+| My change failed | Red, "Peerless failed" | Once, when the change finishes | I open it, re-run it or push to the same branch again |
+| My job is queued for a runner longer than usual | Orange, "Waiting 8m" | Once per change | The job starts or is cancelled |
 | My work is running or in a normal line | Blue dot | None | It finishes |
 | My change passed | No color | Only after choosing "Tell me when it's done" | Not applicable |
 | Someone else's change failed | No color | None | Not applicable |
@@ -64,9 +65,11 @@ The menu bar icon stays quiet unless the user might want to act.
 **Details**
 
 - "Longer than usual" means longer than 9 in 10 recent waits for that kind of runner, and at least 5 minutes. Until there are 20 recorded waits, the threshold is 10 minutes.
+- Only queued jobs count toward that wait. Jobs held for approval or behind another run aren't short of a runner, so they never turn the bird orange or send a long-wait alert.
 - Failures within 5 minutes of each other become one notification, such as "3 changes failed". Clicking it opens the popover with those changes first.
 - Red beats orange. The popover shows both.
-- A failed change stays in the list until it's fixed or a day passes, even after the bird clears.
+- Pushing again clears the bird, but the failed change stays in the list until it's fixed or a day passes. If the new push fails too, that is a new failure with its own alert.
+- The app saves which failures and long waits the user has seen or been told about, so a restart doesn't repeat them.
 - After sleep or a lost connection, the app catches up and sends at most one summary notification.
 - Failure and long-wait notifications are on by default. macOS asks for permission the first time there is something to send.
 - Color is never the only signal. Each state also has its own icon shape and a VoiceOver label.
@@ -99,6 +102,7 @@ Macs  # # # # #  Full                7 of 20 total
 ```
 
 - A waiting row says what is in the way and offers the action next to it.
+- A job held for approval says "Needs approval". A job held behind another run says "Waiting for an earlier run". Both appear under Waiting without a runner explanation or time estimate.
 - A failed job appears on its row immediately, even while the rest of the change is running.
 - Time estimates come from past runs of the same workflow. With too little history, the app shows none.
 - When coverage is incomplete, the explanation says "probably" or "can't tell".
@@ -131,6 +135,7 @@ Look back              |   iOS library                      ......|
 
 - The change's jobs and the Mac slots share one clock. Looking straight down from a wait shows what held the runners.
 - Mac rows are slots, not specific machines. The app works them out from job start and finish times.
+- A slot is shown as free only when the app knows it was. Repositories that aren't watched are checked about every ten minutes, and their finished jobs aren't loaded. When one of their jobs disappears between checks, its slot shows as unknown from the last time it was seen until the next check.
 - **Waits and usage** replaces Usage history. It shows typical waits, busy hours and which repositories use the most Mac time.
 - The demo stays available from the menu.
 
@@ -166,7 +171,7 @@ Running   validate             Google APIs     Self-hosted Mac    3m
 Setup is one screen with the answers filled in where possible.
 
 1. **Account.** Use the existing GitHub CLI login. If there isn't one, show `gh auth login` to copy, continue once it succeeds, and offer the demo.
-2. **Repositories.** List those with recent Actions activity. Preselect the ones the user owns. Offer ones they contribute to, unselected, because the owner's other work may not be visible.
+2. **Repositories.** List those with recent Actions activity. Preselect up to four that the user owns, most recently active first. Offer ones they contribute to, unselected, because the owner's other work may not be visible. Show the estimated API use as repositories are added.
 3. **Plan.** Ask for the GitHub plan instead of runner limits. Offer Free, Pro and Other, where Other accepts custom numbers.
 
 | Plan | Mac jobs at once | All hosted jobs at once |
@@ -175,6 +180,8 @@ Setup is one screen with the answers filled in where possible.
 | Pro | 5 | 40 |
 
 These come from [GitHub's limits](https://docs.github.com/en/actions/reference/limits), checked on 30 December 2026. GitHub can raise them for an account, so they remain editable.
+
+Each watched repository costs about 450 requests an hour while a window is open, before loading jobs. GitHub usually allows 5,000. As more repositories are watched, the app checks less often to stay within that budget, and setup shows the resulting interval.
 
 After Start, the popover fills in as results arrive and says that other repositories are still being checked. Unwatched repositories the user owns still count toward capacity.
 
@@ -192,7 +199,7 @@ GitHub requires the `repo` scope for [both actions](https://docs.github.com/en/r
 
 ## Privacy
 
-Showing yesterday's change means saving more than the app does now. The local database would add change titles, branch names, commit IDs, job names and results. It would still leave out logs and credentials.
+Showing yesterday's change means saving more than the app does now. The local database would add change titles, branch names, commit IDs, job names and results. It would also record which alerts the user has seen. It would still leave out logs and credentials.
 
 - Keep the seven-day limit and the clear-history command.
 - Update the README's description of saved data in the same pull request that starts saving it.
@@ -205,9 +212,9 @@ Each step is its own pull request with offline replay coverage.
 | Step | Deliverable | Ready when |
 |---|---|---|
 | 1. Changes | Read titles, commits, triggering accounts, events and pull requests from workflow runs. Group runs into changes. | Several workflows from one push form one change. A new push updates its pull request's row. Capacity totals do not move. |
-| 2. Memory | Save changes and jobs for seven days. Load every recently finished run, not just the newest. | A restart keeps today's failures. Runs that finish during sleep appear after waking. |
+| 2. Memory | Save changes, jobs and seen or sent alerts for seven days. Load every recently finished run, not just the newest. | A restart keeps today's failures and which ones were seen. Runs that finish during sleep appear after waking. |
 | 3. Popover and bird | Replace the popover and menu bar item. | The replay shows each bird state. A wait names what is holding the runners, or says it can't tell. |
-| 4. Notifications | Add the alert rules. | A simulated clock covers thresholds, grouping, clearing and waking from sleep. Nothing is announced twice. |
+| 4. Notifications | Add the alert rules. | A simulated clock covers thresholds, grouping, clearing, approval holds and waking from sleep. Nothing is announced twice, including after a restart. |
 | 5. Window | Replace the dashboard with Changes and its shared timeline. Rework the current table into All jobs. | A selected change or job stays selected through updates. Gaps in the data show as gaps. All jobs matches the capacity totals for the same owner and sample. |
 | 6. Setup | Let the user choose repositories, limits and alerts. Live monitoring already follows the signed-in account. | A fresh account reaches a useful popover without editing code. |
 | 7. Cancel and re-run | Add the first write requests. | Tests prove nothing is sent without permission and confirmation. |
