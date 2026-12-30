@@ -220,7 +220,7 @@ Each step is its own pull request with offline replay coverage.
 | 6. Setup | Let the user choose repositories, limits and alerts. Live monitoring already follows the signed-in account. | A fresh account reaches a useful popover without editing code. |
 | 7. Cancel and re-run | Add the first write requests. | Tests prove nothing is sent without permission and confirmation. |
 
-**Where the code stands.** Step 1 groups runs into changes and shows them in a Change column in the current job table. The first half of step 2 saves finished runs, the jobs loaded for them and alert records for seven days, and restores them after a restart. Changes are rebuilt from saved runs, so one set of grouping rules applies. For each watched repository, the app still loads jobs for active runs and only the newest finished run. The second half of step 2 loads runs that finished while the app wasn't watching. The GitHub client only supports reads, so step 7 needs a separate write path.
+**Where the code stands.** Step 1 groups runs into changes and shows them in a Change column in the current job table. Step 2 saves finished runs, their jobs, queue waits and alert records for seven days, and restores them after a restart. It lists runs that finished while the app wasn't watching, and loads jobs for the failures among them. Each watched repository has a starting time, so older failures aren't news. Waits use GitHub's own times and are saved by runner type. Changes are rebuilt from saved runs, so one set of grouping rules applies. The GitHub client only supports reads, so step 7 needs a separate write path.
 
 ## Open questions
 

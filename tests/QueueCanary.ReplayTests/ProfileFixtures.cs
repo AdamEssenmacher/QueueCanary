@@ -128,6 +128,8 @@ internal static partial class ProfileFixtures
         await PendingClear();
         SavedStore();
         await SavedSessions();
+        await QueueTimes();
+        await MissedRuns();
         Console.WriteLine("PASS profile migration, account switching, delayed history, stable selection and empty inventory");
     }
 

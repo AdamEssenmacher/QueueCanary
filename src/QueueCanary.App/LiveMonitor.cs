@@ -50,6 +50,7 @@ public sealed partial class MonitorSession
     public void Stop()
     {
         CancelScan();
+        StopCatchUp();
         request?.Cancel();
         request = null;
     }
@@ -80,6 +81,7 @@ public sealed partial class MonitorSession
         identityIssue = "";
         clearedAt = 0;
         ForgetAll();
+        baselines.Clear();
         StartHistorySegment();
         requestNumber++;
         filter = DefaultFilter;
@@ -166,6 +168,7 @@ public sealed partial class MonitorSession
         bool watching = enabled.Add(id);
         if (!watching) enabled.Remove(id);
         if (enabled.Count == 0) return;
+        caughtUp.Remove(BaselineKey(project));
         Stop();
         profile = profile with { Watched = enabled.Order().ToArray() };
         profiles.Save(profile);
@@ -225,6 +228,7 @@ public sealed partial class MonitorSession
             Publish(true);
             Record(true, Now);
             if (Now >= nextScan && samples.Any(s => s.Fresh)) ScanOwners();
+            CatchUp();
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
         catch (Exception error)

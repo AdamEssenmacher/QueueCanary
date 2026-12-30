@@ -240,12 +240,12 @@ private struct WaitBreakdown: View {
                 Text("Watched repositories").foregroundStyle(.secondary)
                 Spacer()
                 if let first = queued.map(\.since).min() {
-                    Label("\(queued.count) waiting · oldest ≥ \(duration(max(0, model.sample.second - first)))", systemImage: "clock")
+                    Label("\(queued.count) waiting · oldest \(duration(max(0, model.sample.second - first)))", systemImage: "clock")
                         .foregroundStyle(.orange).monospacedDigit()
                 } else { Text("No current waits observed").foregroundStyle(.secondary) }
             }
             if report.waits.count == 0 {
-                Text("Wait statistics appear once a job moves from queued to running during monitoring.")
+                Text("Wait statistics appear once a runner starts a job during monitoring.")
                     .foregroundStyle(.secondary).padding(.vertical, 10)
             } else {
                 Grid(horizontalSpacing: 24, verticalSpacing: 9) {
@@ -261,7 +261,7 @@ private struct WaitBreakdown: View {
                     ForEach(report.projects, id: \.project) { row in waitRow(row) }
                 }.monospacedDigit()
             }
-            Text("Wait times start when QueueCanary first sees a job queued, so actual waits may be longer. Interrupted and ongoing waits are excluded.")
+            Text("Wait times run from when GitHub created a job until a runner started it. Cancelled jobs and ongoing waits are excluded.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if !queued.isEmpty {
                 Divider().padding(.vertical, 3)
@@ -272,7 +272,7 @@ private struct WaitBreakdown: View {
                         Text(job.project).fontWeight(.medium).lineLimit(1)
                         Text(job.name).foregroundStyle(.secondary).lineLimit(1).help(job.name)
                         Spacer()
-                        Text("≥ \(duration(max(0, model.sample.second - job.since)))").monospacedDigit()
+                        Text("\(duration(max(0, model.sample.second - job.since)))").monospacedDigit()
                         if let url = URL(string: job.url), !job.url.isEmpty {
                             Link(destination: url) { Image(systemName: "arrow.up.right.square") }
                                 .help("Open job on GitHub")

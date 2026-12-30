@@ -1,0 +1,257 @@
+using System.Text.Json;
+using QueueCanary.App;
+using QueueCanary.Core;
+using QueueCanary.GitHub;
+
+internal static partial class ProfileFixtures
+{
+    private static async Task QueueTimes()
+    {
+        var clock = new MemoryClock();
+        var api = new OneJobApi();
+        var feed = new ActionsFeed(api, clock);
+        int start = clock.Seconds;
+        async Task<Job> Read(ProjectSample prior, string status, int? started = null)
+        {
+            (api.Status, api.Started) = (status, started);
+            last = await feed.Fetch(prior, CancellationToken.None);
+            return last.Jobs.Single();
+        }
+
+        api.Created = start - 400;
+        var job = await Read(ProjectSample.Empty(Replay.Oahu), "queued");
+        Check(job.Since == start - 400 && job.QueuedAt == start - 400, "The first check already knows how long a job has queued");
+        clock.Advance(3600);
+        job = await Read(last!, "queued");
+        Check(job.Since == start - 400, "Slow checks and sleep do not restart the clock");
+        job = await Read(last!, "in_progress", start + 3000);
+        Check(job.Since == start + 3000 && RunnerWait.From(job) is { Kind: RunnerWait.Mac, Seconds: 3400 }, "Measure the whole wait");
+        job = await Read(last!, "completed", start + 3000);
+        Check(RunnerWait.From(job)!.Seconds == 3400, "A finished job keeps its wait");
+
+        // An approval holds this one for an hour. Only the time after release is a wait for a runner.
+        start = clock.Seconds;
+        api.Created = start;
+        job = await Read(ProjectSample.Empty(Replay.Oahu), "waiting");
+        Check(job.QueuedAt == null && job.Since == start, "A held job is not waiting for a runner");
+        clock.Advance(3600);
+        job = await Read(last!, "queued");
+        Check(job.Since == start + 3600, "Its wait starts once it is released");
+        clock.Advance(60);
+        job = await Read(last!, "in_progress", start + 3630);
+        Check(RunnerWait.From(job)!.Seconds == 30, "Leave the approval out of its wait");
+        await Read(ProjectSample.Empty(Replay.Oahu), "pending");
+        job = await Read(last!, "in_progress", start + 3630);
+        Check(RunnerWait.From(job) == null, "Record nothing when the release was missed");
+
+        // GitHub's times would call a job that sat ten hours awaiting approval a ten-hour wait.
+        api.Created = clock.Seconds - 36000;
+        job = await Read(ProjectSample.Empty(Replay.Oahu), "in_progress", clock.Seconds - 60);
+        Check(RunnerWait.From(job) == null, "Record nothing for a job first seen running after a break");
+        await Read(ProjectSample.Empty(Replay.Oahu) with { Observed = clock.Seconds - 30, Error = "" }, "in_progress", clock.Seconds - 60);
+        Check(RunnerWait.From(last!.Jobs.Single()) == null, "Nor for one the last check should have seen");
+        api.Created = clock.Seconds - 20;
+        await Read(ProjectSample.Empty(Replay.Oahu) with { Observed = clock.Seconds - 30, Error = "" }, "in_progress", clock.Seconds - 15);
+        Check(RunnerWait.From(last!.Jobs.Single())!.Seconds == 5, "A quick start between two checks counts");
+        Console.WriteLine("PASS queue times from GitHub, across slow checks, sleep and approvals");
+    }
+
+    private static ProjectSample? last;
+
+    private sealed class OneJobApi : IGitHubApi
+    {
+        public string Status = "";
+        public int Created;
+        public int? Started;
+        public Task<JsonElement> GetAsync(string path, CancellationToken token)
+        {
+            static Task<JsonElement> Json(object value) => Task.FromResult(JsonSerializer.SerializeToElement(value));
+            static string? Time(int? at) => at is int t ? DateTimeOffset.FromUnixTimeSeconds(t).ToString("yyyy-MM-ddTHH:mm:ssZ") : null;
+            bool done = Status == "completed";
+            if (path.Contains("status=") && done) return Json(new { total_count = 0, workflow_runs = Array.Empty<object>() });
+            if (!path.Contains("/jobs?"))
+                return Json(new { total_count = 1, workflow_runs = new[] { new { id = 1, run_attempt = 1, run_number = 1,
+                    status = done ? "completed" : "in_progress", conclusion = done ? "success" : null } } });
+            return Json(new { total_count = 1, jobs = new[] { new { id = 5, name = "Job", status = Status, conclusion = done ? "success" : null,
+                labels = new[] { "xcode-27" }, created_at = Time(Created), started_at = Time(Started) } } });
+        }
+    }
+
+    private static Task MissedRuns() => WithDatabase(async path =>
+    {
+        var clock = new MemoryClock();
+        int start = clock.Seconds;
+        var api = new MemoryApi(clock) { Listed = true };
+        var settings = ProfileStore.InMemory();
+        var watched = settings.Load(Original)!;
+        settings.Save(watched with { Watched = ["oahu", "AdamE.Firestore.Peerless"] });
+        var store = new FlakyStore(new UsageStore(path, watched.HistoryKey));
+        async Task<MonitorSession> Open()
+        {
+            var opened = new MonitorSession(settings, key => key == watched.HistoryKey ? store : new UsageStore(path, key), source: api, timeProvider: clock);
+            opened.SetLive(true);
+            await QuietSession(opened);
+            return opened;
+        }
+        async Task Refresh(MonitorSession s) { s.Refresh(true); await QuietSession(s); }
+        SavedRun? Saved(long id) => store.Load(clock.Seconds).Runs.SingleOrDefault(r => r.Run.Id == id);
+        static ChangeRow? Row(MonitorSession s, string branch) => s.Changes.Items.SingleOrDefault(c => c.Branch == branch);
+
+        // The first launch reads the past week. Nothing in it is news.
+        api.Runs = [new(1, "old", "failure", Updated: start - 3 * Day), new(2, "recent", "failure", Updated: start - 3600),
+            new(3, "fine", "success", Updated: start - 3600), new(4, "main", null)];
+        api.Hidden.UnionWith([1, 2, 3]);
+        var session = await Open();
+        Check(Saved(1)?.Jobs.Length == 1 && Saved(2)?.Jobs.Length == 1 && Saved(3) is { Jobs.Length: 0 },
+            "Save the past week, with jobs for failures only");
+        Check(Row(session, "recent") is { Status: "Failed" } && Row(session, "fine") is { Status: "Passed" } && Row(session, "old") == null,
+            "Show the last day of it");
+        Check(!session.IsUnseenFailure(1) && !session.IsUnseenFailure(2), "Failures from before monitoring began are not news");
+        Check(session.Coverage.Current.Personal.Macs == 1, "Missed runs never change capacity");
+        Check(store.Read(Original.Login, true, 0, clock.Seconds).Waits.Length == 0, "Missed runs may have been held, so they add no waits");
+        int lists = api.Lists, reads = api.JobReads;
+        clock.Advance(30);
+        await Refresh(session);
+        Check(api.Lists == lists && api.JobReads - reads == 1, "List once, and load each failure's jobs once");
+
+        // Work finishes while the app is closed.
+        session.Stop();
+        clock.Advance(7200);
+        api.Runs = [.. api.Runs, new(5, "closed", "failure", Updated: clock.Seconds - 3600), new(6, "closed-ok", "success", Updated: clock.Seconds - 3600)];
+        api.Hidden.UnionWith([5, 6]);
+        session = await Open();
+        Check(Row(session, "closed") is { Status: "Failed" } && session.Jobs.Items.Any(j => j.Name == "Job 5") &&
+            Row(session, "closed-ok") is { Status: "Passed" }, "Find what finished while the app was closed");
+        Check(session.IsUnseenFailure(5) && !session.IsUnseenFailure(2) && !session.IsUnseenFailure(6), "Only the new failure is news");
+        session.MarkAlert(AlertKind.Failure, 5, seen: true);
+        await QuietSession(session);
+        Check(!session.IsUnseenFailure(5), "Seeing it settles it");
+
+        // Its rerun fails too, and finishes between hourly checks.
+        api.Runs = api.Runs.Select(r => r.Id == 5 ? r with { Attempt = 2, Updated = clock.Seconds + 60 } : r).ToArray();
+        lists = api.Lists;
+        clock.Advance(3601);
+        await Refresh(session);
+        Check(api.Lists > lists && Saved(5) is { Run.Attempt: 2, Jobs.Length: 1 } && session.IsUnseenFailure(5), "A rerun that fails again is news again");
+
+        // Waking checks again, unless it only just did.
+        lists = api.Lists;
+        session.Suspend(); clock.Advance(60); session.Resume();
+        await QuietSession(session);
+        Check(api.Lists == lists, "A short sleep reuses the last list");
+        session.Suspend(); clock.Advance(900);
+        api.Runs = [.. api.Runs, new(7, "asleep", "failure", Updated: clock.Seconds - 300)];
+        api.Hidden.Add(7);
+        session.Resume();
+        await QuietSession(session);
+        Check(api.Lists > lists && Row(session, "asleep") is { Status: "Failed" } && session.IsUnseenFailure(7), "Find what finished during sleep");
+
+        // Many failures at once load a few at a time, newest first.
+        session.Suspend(); clock.Advance(900);
+        api.Runs = [.. api.Runs, .. Enumerable.Range(20, 12).Select(n => new ApiRun(n, $"burst{n}", "failure", Updated: clock.Seconds - 100 + n))];
+        api.Hidden.UnionWith(Enumerable.Range(20, 12).Select(n => (long)n));
+        session.Resume();
+        await QuietSession(session);
+        int[] Loaded() => Enumerable.Range(20, 12).Where(n => Saved(n)?.Jobs.Length == 1).ToArray();
+        Check(Loaded().SequenceEqual([27, 28, 29, 30, 31]) && session.Changes.Items.Count(c => c.Branch.StartsWith("burst")) == 12,
+            "Show every missed failure at once and load five of their job lists");
+        for (int i = 0; i < 2; i++) { clock.Advance(30); await Refresh(session); }
+        Check(Loaded().Length == 12, "The rest follow");
+
+        // A workflow that cannot start fails without any jobs.
+        session.Suspend(); clock.Advance(900);
+        api.Runs = [.. api.Runs, new(35, "broken", "startup_failure", Updated: clock.Seconds - 60)];
+        api.Hidden.Add(35);
+        api.WithoutJobs = true;
+        session.Resume();
+        await QuietSession(session);
+        reads = api.JobReads;
+        clock.Advance(30);
+        await Refresh(session);
+        Check(Row(session, "broken") is { Status: "Failed" } && api.JobReads - reads == 1, "Do not keep asking for jobs that never existed");
+        api.WithoutJobs = false;
+
+        // A repository added again starts fresh.
+        session.ToggleProject("oahu");
+        await QuietSession(session);
+        clock.Advance(600);
+        api.Runs = [.. api.Runs, new(40, "unwatched", "failure", Updated: clock.Seconds - 60)];
+        api.Hidden.Add(40);
+        session.ToggleProject("oahu");
+        await QuietSession(session);
+        Check(Row(session, "unwatched") is { Status: "Failed" } && !session.IsUnseenFailure(40) && !session.IsUnseenFailure(7),
+            "Failures from before a repository was watched are not news");
+        session.Stop();
+        session = await Open();
+        Check(!session.IsUnseenFailure(40), "A restart remembers where each repository starts");
+
+        // Trouble loses nothing and is retried in ten minutes.
+        clock.Advance(3601);
+        api.Runs = [.. api.Runs, new(41, "trouble", "failure", Updated: clock.Seconds - 60)];
+        api.Hidden.Add(41);
+        api.ListFailure = "GitHub timed out";
+        await Refresh(session);
+        Check(Row(session, "trouble") == null && Row(session, "unwatched") != null && session.Connection.Current.Issue == "",
+            "A failed list changes nothing and is not an outage");
+        api.ListFailure = null;
+        lists = api.Lists;
+        clock.Advance(60);
+        await Refresh(session);
+        Check(api.Lists == lists, "Do not retry at once");
+        store.FailAppends = true;
+        clock.Advance(600);
+        await Refresh(session);
+        clock.Advance(30);
+        api.JobCreated = clock.Seconds - 10;
+        api.Runs = [.. api.Runs, new(45, "quick", null)];
+        await Refresh(session);
+        Check(Row(session, "trouble") is { Status: "Failed" } && Saved(41) == null, "Retry later, even while the disk is busy");
+        store.FailAppends = false;
+        int waits = store.Read(Original.Login, true, 0, clock.Seconds).Waits.Length;
+        await Refresh(session);
+        Check(Saved(41)?.Jobs.Length == 1 && store.Read(Original.Login, true, 0, clock.Seconds).Waits.Length == waits + 1,
+            "Save the run and its wait once the disk recovers");
+
+        // Changing account during a list drops it.
+        clock.Advance(3601);
+        api.Runs = [.. api.Runs, new(42, "switched", "failure", Updated: clock.Seconds - 60)];
+        api.Hidden.Add(42);
+        // Finish the background scan first, so only the list can notice.
+        session.ScanOwners();
+        await QuietSession(session);
+        lists = api.Lists;
+        api.BeforeList = () => api.Account = Other;
+        await Refresh(session);
+        Check(api.Lists > lists, "The switch happens during the list");
+        // Let the app notice the other account, whichever reader sees it first.
+        await Refresh(session);
+        Check(session.Sample.Current.Owner == Other.Login, "Follow the account");
+        Check(Saved(42) == null && Row(session, "switched") == null, "Another account never receives or saves the list");
+        api.BeforeList = null;
+        api.Account = Original;
+        clock.Advance(600);
+        await Refresh(session);
+        Check(Saved(42) != null && session.IsUnseenFailure(42), "Returning finds it");
+
+        // Cleared history stays cleared, though GitHub still lists every run.
+        clock.Advance(30);
+        api.JobCreated = clock.Seconds - 10;
+        api.Runs = [.. api.Runs, new(46, "running", null)];
+        waits = store.Read(Original.Login, true, 0, clock.Seconds).Waits.Length;
+        await Refresh(session);
+        Check(store.Read(Original.Login, true, 0, clock.Seconds).Waits.Length == waits + 1, "Record a wait before clearing");
+        session.ClearHistory();
+        await QuietSession(session);
+        clock.Advance(60);
+        api.Runs = [.. api.Runs, new(43, "after", "failure", Updated: clock.Seconds)];
+        api.Hidden.Add(43);
+        await Refresh(session);
+        Check(store.Load(clock.Seconds).Runs.Single().Run.Id == 43 && session.IsUnseenFailure(43) &&
+            store.Read(Original.Login, true, 0, clock.Seconds).Waits.Length == 0, "Only work since the clear returns");
+        session.Stop();
+        session = await Open();
+        Check(store.Load(clock.Seconds).Runs.Single().Run.Id == 43 && session.IsUnseenFailure(43), "Also after a restart");
+        session.Stop();
+        Console.WriteLine("PASS runs missed while closed, asleep, offline or in a burst, and which failures are news");
+    });
+}

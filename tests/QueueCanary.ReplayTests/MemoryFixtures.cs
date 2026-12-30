@@ -403,19 +403,22 @@ internal static partial class ProfileFixtures
         Console.WriteLine("PASS restarts, reruns, closed pull requests, account switches, clearing, deleted runs and disk errors keep the right changes");
 
         async Task Refresh(MonitorSession s) { s.Refresh(true); await Quiet(s); }
-        static async Task Quiet(MonitorSession s)
-        {
-            // Loading can publish and save again, so wait until the disk queue stops changing.
-            Task last;
-            do
-            {
-                await Settled(s);
-                last = s.PendingHistory;
-                try { await last; } catch (IOException) { }
-                await Task.Delay(20);
-            } while (last != s.PendingHistory || s.Connection.Current.Refreshing || s.Coverage.Current.Scanning);
-        }
+        static Task Quiet(MonitorSession s) => QuietSession(s);
     });
+
+    private static async Task QuietSession(MonitorSession s)
+    {
+        // Loading can publish and save again, so wait until the disk queue stops changing.
+        Task last;
+        do
+        {
+            await Settled(s);
+            last = s.PendingHistory;
+            try { await last; } catch (IOException) { }
+            await s.PendingCatchUp;
+            await Task.Delay(20);
+        } while (last != s.PendingHistory || s.Connection.Current.Refreshing || s.Coverage.Current.Scanning);
+    }
 
     private sealed class MemoryClock : TimeProvider
     {
@@ -452,6 +455,12 @@ internal static partial class ProfileFixtures
         public readonly HashSet<long> Hidden = [];
         public readonly HashSet<long> Deleted = [], Forbidden = [];
         public bool WithoutJobs;
+        /// Whether listing a whole week finds anything. Off by default, so other cases cannot lean on it.
+        public bool Listed;
+        public int Lists, JobCreated = clock.Seconds - 300;
+        public string? ListFailure;
+        public Action? BeforeList;
+        public int JobReads => paths.Count(p => p.Contains("/jobs?"));
         private readonly System.Collections.Concurrent.ConcurrentQueue<string> paths = [];
         public int Reads(long id) => paths.Count(p => p.EndsWith($"/runs/{id}"));
         public void Finish(long id, string conclusion) =>
@@ -477,6 +486,15 @@ internal static partial class ProfileFixtures
                 repository = new { id = 1 }, created_at = "2026-12-30T11:50:00Z", updated_at = Time(r.Updated),
                 pull_requests = r.Pull == 0 ? [] : new[] { new { number = r.Pull, head = new { @ref = r.Branch }, @base = new { repo = new { id = 1 } } } }
             };
+            if (path.Contains("created="))
+            {
+                if (ListFailure is { } failure) throw new FeedException(failure);
+                Lists++;
+                BeforeList?.Invoke();
+                var page = int.Parse(path[(path.LastIndexOf('=') + 1)..]);
+                var all = !Listed ? [] : Runs.Where(r => r.Conclusion != null && !Deleted.Contains(r.Id)).OrderByDescending(r => r.Id).ToArray();
+                return Json(new { total_count = all.Length, workflow_runs = all.Skip((page - 1) * 100).Take(100).Select(Run) });
+            }
             if (path.Contains("status="))
             {
                 var active = path.Contains("status=in_progress") ? Runs.Where(r => r.Conclusion == null).Select(Run).ToArray() : [];
@@ -491,7 +509,7 @@ internal static partial class ProfileFixtures
             if (WithoutJobs) return Json(new { total_count = 0, jobs = Array.Empty<object>() });
             return Json(new { total_count = 1, jobs = new[] { new { id = run.Id * 100 + run.Attempt, name = $"Job {run.Id}",
                 status = run.Conclusion == null ? "in_progress" : "completed", conclusion = run.Conclusion, labels = new[] { "xcode-27" },
-                started_at = "2026-12-30T11:59:00Z", completed_at = run.Conclusion == null ? null : Time(run.Updated) } } });
+                created_at = Time(JobCreated), started_at = Time(JobCreated + 5), completed_at = run.Conclusion == null ? null : Time(run.Updated) } } });
         }
     }
 }

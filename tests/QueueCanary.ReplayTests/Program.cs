@@ -57,9 +57,10 @@ Check(Usage.ForOwner([job, job, selfHosted, external], Replay.Owner) == new Usag
     "Duplicate, self-hosted and external running jobs do not inflate totals");
 Console.WriteLine("PASS 60-second replay, owner isolation, stable keys, stale recovery and playback");
 
-await ActionsFixtures.Run();
-await ChangeFixtures.Run();
-await OwnerFixtures.Run();
+// Sessions belong to one thread, as in the app.
+UiThread.Run(ActionsFixtures.Run);
+UiThread.Run(ChangeFixtures.Run);
+UiThread.Run(OwnerFixtures.Run);
 UiThread.Run(ProfileFixtures.Run);
 HistoryFixtures.Run();
 if (args.Contains("--live"))

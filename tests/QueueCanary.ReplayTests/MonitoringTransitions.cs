@@ -126,7 +126,7 @@ internal static partial class ProfileFixtures
             session.Refresh(true);
             await Settled(session);
             await session.PendingHistory;
-            var recovered = history.Batches.Skip(writes).First(b => b.Watched != null);
+            var recovered = history.Batches.Skip(writes).First(b => b.Waits != null);
             bool fresh = outage + 30 <= 900;
             var owner = recovered.Owners.Single();
             Check(owner.Complete == fresh && owner.Macs == (fresh ? 2 : 1) && recovered.Session != segment,
@@ -321,7 +321,7 @@ internal static partial class ProfileFixtures
                     "No unverified writes or shortened retry");
             else
                 Check(history.Writes > writes && session.Connection.Current.NextRetry == (scan ? retry : 0) &&
-                    history.Batches.Skip(writes).Any(b => b.Watched != null) == !scan,
+                    history.Batches.Skip(writes).Any(b => b.Waits != null) == !scan,
                     "Verified reads record history and clear only their own retry");
         }
 

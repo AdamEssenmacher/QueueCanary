@@ -12,6 +12,7 @@ public sealed record Workflow(long Id, int Attempt, int Number, string Name, str
     public bool Active => Status != "completed";
     /// Finished without success, so a rerun could still change the result.
     public bool Unsuccessful => !Active && Conclusion is not ("success" or "neutral" or "skipped");
+    public bool Failed => !Active && Change.Failure(Conclusion);
     /// The workflow file behind this run. Zero when unknown.
     public long WorkflowId { get; init; }
     /// Unix seconds. Finished is zero while the run is active or when GitHub's time is unknown.
@@ -111,5 +112,5 @@ public sealed record Change(string Id, Repository Project, string Title, string 
         return runs.All(r => r.Conclusion == "skipped") ? ChangeStatus.Skipped : ChangeStatus.Passed;
     }
 
-    private static bool Failure(string conclusion) => conclusion is "failure" or "timed_out" or "startup_failure";
+    internal static bool Failure(string conclusion) => conclusion is "failure" or "timed_out" or "startup_failure";
 }

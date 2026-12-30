@@ -30,6 +30,11 @@ public sealed partial class MonitorSession
         unsaved.Clear();
         deleted.Clear();
         rechecked.Clear();
+        StopCatchUp();
+        caughtUp.Clear();
+        askJobsAt.Clear();
+        unsavedWaits.Clear();
+        measured.Clear();
         recalled = recalling = false;
     }
 
@@ -64,6 +69,7 @@ public sealed partial class MonitorSession
             var marked = alerts.GetValueOrDefault(id);
             alerts[id] = alert with { Seen = alert.Seen || marked?.Seen == true, Notified = alert.Notified || marked?.Notified == true };
         }
+        foreach (var baseline in saved.Baselines) baselines.TryAdd(baseline.Repository, baseline.At);
         clearedAt = Math.Max(clearedAt, saved.ClearedAt);
         recalling = false;
         recalled = true;
@@ -71,8 +77,9 @@ public sealed partial class MonitorSession
         early.Clear();
         Remember();
         Publish(false);
-        // Save what arrived during the load now. It adds no capacity reading.
-        if (unsaved.Count > 0) UpdateHistory(new(Now, historySession, [], null) { Finished = TakeUnsaved(), Deleted = deleted.ToArray() });
+        // Save what arrived during the load now.
+        if (unsaved.Count > 0) SaveFinished();
+        CatchUp();
     }
 
     private void Remember()
@@ -89,6 +96,8 @@ public sealed partial class MonitorSession
             if (recalled) Keep(run);
             else Merge(early, run);
         if (!recalled) { Recall(); return; }
+        SetBaselines();
+        foreach (var job in samples.Where(s => s.Fresh).SelectMany(s => s.Jobs)) Measure(job);
         int oldest = Now - HistoryAnalysis.Retention;
         foreach (long id in memory.Where(m => m.Value.Run.Finished < oldest).Select(m => m.Key).ToArray()) memory.Remove(id);
         foreach (var key in alerts.Where(a => a.Value.At < oldest).Select(a => a.Key).ToArray()) alerts.Remove(key);
@@ -98,8 +107,12 @@ public sealed partial class MonitorSession
     {
         var jobs = source.Jobs.Where(j => j.Status == JobStatus.Completed && j.JobId > 0).ToLookup(j => (j.RunId, j.Attempt));
         return source.Runs.Where(r => !r.Active && r.Finished > 0).Select(r =>
-            new SavedRun(source.Project, r, jobs[(r.Id, r.Attempt)].OrderBy(j => j.JobId).ToArray()));
+            new SavedRun(source.Project, r, Savable(jobs[(r.Id, r.Attempt)])));
     }
+
+    // Waits are saved on their own, so a restored job compares equal to a fresh one.
+    private static Job[] Savable(IEnumerable<Job> jobs) =>
+        jobs.OrderBy(j => j.JobId).Select(j => j with { QueuedAt = null }).ToArray();
 
     private void Keep(SavedRun run)
     {
@@ -133,7 +146,9 @@ public sealed partial class MonitorSession
 
     private void PutBack(HistoryBatch? batch, int version)
     {
-        if (batch != null && version == memoryVersion) unsaved.UnionWith(batch.Finished.Select(f => f.Run.Id));
+        if (batch == null || version != memoryVersion) return;
+        unsaved.UnionWith(batch.Finished.Select(f => f.Run.Id));
+        foreach (var wait in batch.Waits ?? []) unsavedWaits.TryAdd(wait.JobId, wait);
     }
 
     private IEnumerable<SavedRun> Shown(Repository project) => memory.Values.Where(m =>

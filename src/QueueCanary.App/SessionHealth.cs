@@ -72,6 +72,7 @@ public sealed partial class MonitorSession
     public void Resume()
     {
         suspended = false;
+        resumedAt = Now;
         if (!connection.Current.Live) return;
         // Keep the last view and its selection, but never bridge the sleep interval.
         nextScan = 0;

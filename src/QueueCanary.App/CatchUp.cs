@@ -1,0 +1,149 @@
+using QueueCanary.Core;
+using QueueCanary.GitHub;
+
+namespace QueueCanary.App;
+
+/// Finds runs that finished while nobody was watching: before launch, during sleep or in a burst
+/// longer than the recent page. Runs after a watched refresh and never delays one.
+public sealed partial class MonitorSession
+{
+    private const int CatchUpSeconds = 3600, CatchUpSoonSeconds = 600, MissedFailuresPerPass = 5;
+    private readonly Dictionary<string, int> caughtUp = [];
+    // When to ask for a failed attempt's jobs again. Never, once GitHub has answered: some have none.
+    private readonly Dictionary<(long, int), int> askJobsAt = [];
+    // When each watched repository started counting. Earlier failures are old news.
+    private readonly Dictionary<string, int> baselines = [];
+    private readonly Dictionary<long, RunnerWait> unsavedWaits = [];
+    private readonly HashSet<long> measured = [];
+    private CancellationTokenSource? catching;
+    private int resumedAt;
+    public Task PendingCatchUp { get; private set; } = Task.CompletedTask;
+
+    private static string BaselineKey(Repository p) => $"{p.Owner}/{p.Id}".ToLowerInvariant();
+
+    private void StopCatchUp()
+    {
+        catching?.Cancel();
+        catching = null;
+    }
+
+    private void CatchUp()
+    {
+        if (!recalled || catching != null || suspended || profile == null || Now < polling.DiscoveryUntil) return;
+        var due = samples.Where(s => s.Fresh && CatchUpDue(BaselineKey(s.Project))).Select(s => s.Project).ToArray();
+        if (due.Length == 0 && MissedFailures().Length == 0) return;
+        catching = new CancellationTokenSource();
+        PendingCatchUp = CatchUp(catching, profile.Account, due);
+    }
+
+    private bool CatchUpDue(string key) => !caughtUp.TryGetValue(key, out int last) ||
+        Now - last >= (resumedAt > last ? CatchUpSoonSeconds : CatchUpSeconds);
+
+    private SavedRun[] MissedFailures()
+    {
+        var watched = samples.Select(s => BaselineKey(s.Project)).ToHashSet();
+        return memory.Values.Where(m => m.Run.Failed && m.Jobs.Length == 0 && watched.Contains(BaselineKey(m.Project)) &&
+                askJobsAt.GetValueOrDefault((m.Run.Id, m.Run.Attempt)) <= Now)
+            .OrderByDescending(m => m.Run.Finished).Take(MissedFailuresPerPass).ToArray();
+    }
+
+    private async Task CatchUp(CancellationTokenSource operation, GitHubAccount account, Repository[] due)
+    {
+        var token = operation.Token;
+        // Until it succeeds, try again in ten minutes.
+        foreach (var project in due) caughtUp[BaselineKey(project)] = Now - CatchUpSeconds + CatchUpSoonSeconds;
+        try
+        {
+            await CheckBudget(account, token);
+            if (due.Length > 0)
+            {
+                int from = Now - HistoryAnalysis.Retention;
+                var lists = await ReadVerified(account, () => ReadEach(due, p => feed.FinishedSinceAsync(p, from, token), token),
+                    polling.PauseDiscovery, token);
+                foreach (var (project, runs) in due.Zip(lists))
+                {
+                    if (runs == null) continue;
+                    caughtUp[BaselineKey(project)] = Now;
+                    foreach (var run in runs.Where(r => r.Finished > 0 && !deleted.Contains(r.Id))) Keep(new(project, run, []));
+                }
+                SaveCaughtUp();
+            }
+            var failures = MissedFailures();
+            if (failures.Length == 0) return;
+            var loaded = await ReadVerified(account, () => ReadEach(failures, f => feed.JobsAsync(f.Project, f.Run, token), token),
+                polling.PauseDiscovery, token);
+            foreach (var (failure, jobs) in failures.Zip(loaded))
+            {
+                askJobsAt[(failure.Run.Id, failure.Run.Attempt)] = jobs == null ? Now + CatchUpSoonSeconds : int.MaxValue;
+                if (jobs == null) continue;
+                Keep(failure with { Jobs = Savable(jobs) });
+            }
+            SaveCaughtUp();
+        }
+        catch (OperationCanceledException) { }
+        // The next watched refresh reports sign-in, account and network trouble. Nothing read here was kept.
+        catch (Exception error) when (error is FeedException or AccountReadException or AccountChangedException) { }
+        finally
+        {
+            if (catching == operation) catching = null;
+            operation.Dispose();
+        }
+    }
+
+    // One unreadable repository or run should not hold back the rest.
+    private static async Task<TResult?[]> ReadEach<T, TResult>(T[] items, Func<T, Task<TResult>> read, CancellationToken token)
+        where TResult : class
+    {
+        var results = new TResult?[items.Length];
+        await Parallel.ForEachAsync(Enumerable.Range(0, items.Length),
+            new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = token }, async (i, _) =>
+            {
+                try { results[i] = await read(items[i]); }
+                catch (Exception e) when (e is not (OperationCanceledException or FeedException { SignInRequired: true }
+                    or FeedException { Message: "Rate limited" })) { }
+            });
+        return results;
+    }
+
+    private void SaveCaughtUp()
+    {
+        if (unsaved.Count == 0) return;
+        Publish(false);
+        SaveFinished();
+    }
+
+    // Adds no capacity reading.
+    private void SaveFinished() => UpdateHistory(Finished(new(Now, historySession, [], null)));
+
+    private HistoryBatch Finished(HistoryBatch batch) => batch with {
+        Finished = TakeUnsaved(), Deleted = deleted.ToArray(),
+        Baselines = recalled ? baselines.Select(b => new Baseline(b.Key, b.Value)).ToArray() : null
+    };
+
+    private void SetBaselines()
+    {
+        var watched = samples.Select(s => BaselineKey(s.Project)).ToHashSet();
+        foreach (var key in baselines.Keys.Where(k => !watched.Contains(k)).ToArray()) baselines.Remove(key);
+        foreach (var source in samples.Where(s => s.Fresh)) baselines.TryAdd(BaselineKey(source.Project), Now);
+    }
+
+    /// A failure that finished after its repository started counting, which the user has not seen.
+    /// A rerun that fails again counts again.
+    public bool IsUnseenFailure(long id) => memory.TryGetValue(id, out var saved) && saved.Run.Failed &&
+        baselines.TryGetValue(BaselineKey(saved.Project), out int from) && saved.Run.Finished > from &&
+        AlertFor(AlertKind.Failure, id, saved.Run.Attempt) is not { Seen: true };
+
+    private void Measure(Job job)
+    {
+        if (RunnerWait.From(job) is not { } wait || wait.Started <= clearedAt ||
+            wait.Started < Now - HistoryAnalysis.Retention || !measured.Add(wait.JobId)) return;
+        unsavedWaits[wait.JobId] = wait;
+    }
+
+    private RunnerWait[] TakeWaits()
+    {
+        var waits = unsavedWaits.Values.ToArray();
+        unsavedWaits.Clear();
+        return waits;
+    }
+}

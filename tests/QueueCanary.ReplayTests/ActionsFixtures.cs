@@ -51,6 +51,7 @@ internal static class ActionsFixtures
         {
             for (int i = 0; i < 200 && (session.Connection.Current.Refreshing || session.Coverage.Current.Scanning); i++)
                 await Task.Delay(10);
+            await session.PendingCatchUp;
             Assert(!session.Connection.Current.Refreshing && !session.Coverage.Current.Scanning, "Settled");
         }
         session.SetLive(true);
