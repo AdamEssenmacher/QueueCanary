@@ -1,0 +1,213 @@
+# QueueCanary design
+
+**Proposal · 30 December 2026 · Not built yet**
+
+QueueCanary should answer one question from the menu bar: **what's happening with my changes, and what's in the way?**
+
+This document describes the next version of the app. The screens are drawn on the [design canvas](https://claude.ai/artifact/Q6GbJ8nXyC6TzyRXYZN3op), which is private to its owner until shared. It replaces the screen design in the [implementation plan](plan.md). That plan's rules for counting jobs, estimating capacity and handling missing data still apply.
+
+## Who it's for
+
+Solo maintainers with several repositories, one personal GitHub account and a tight limit on Mac runners. They open the app to find out:
+
+- Why hasn't my job started?
+- Is my change done?
+- What is using my Macs?
+- Can I push more now?
+
+Small teams and people who manage runners for a company are not the audience for this version.
+
+## What changes from today
+
+| Today | Next version |
+|---|---|
+| Each row is a job. One push can fill a dozen rows. | Each row is a change: a pull request or a push. Its jobs fold inside. |
+| Runner capacity leads the window. | Capacity explains a wait. The meter moves to the popover's footer. |
+| Finished jobs sit alongside live ones. | Live and failed changes come first. Passed changes are folded away. **All jobs** shows live jobs only by default. |
+| Coverage, sample age and limits are always on screen. | They live in Settings and appear only when missing data makes an answer uncertain. |
+| The app is read-only. | It can cancel and re-run after the user allows it. |
+| It expects one account and starts with four repositories. | Setup works for any account. |
+
+## What counts as a change
+
+A change is all the workflow runs that belong to the same pull request. Without a pull request, it's all the runs for the same commit on the same branch. Scheduled and manually started runs each count as their own change.
+
+- **Name:** the pull request or run title, with the repository and pull request number or branch underneath.
+- **New pushes:** the row for a pull request follows its newest commit. Older runs that are still going stay inside it because they still hold runners.
+- **Mine:** changes started by the signed-in account, including coding agents that use it. Everything else is folded into one line unless it holds a runner that the user's work needs.
+- **Finished:** no run in the change is active for two checks in a row. This avoids announcing a result while a follow-up workflow is about to start.
+
+Grouping is for display only. Capacity still counts individual jobs, under the owner of each run.
+
+## The bird
+
+The menu bar icon stays quiet unless the user might want to act.
+
+| Situation | Bird | Notification | Clears when |
+|---|---|---|---|
+| My change failed | Red, "Peerless failed" | Once, when the change finishes | I open it, re-run it or push again |
+| My job is waiting longer than usual | Orange, "Waiting 8m" | Once per change | The job starts or is cancelled |
+| My work is running or in a normal line | Blue dot | None | It finishes |
+| My change passed | No color | Only after choosing "Tell me when it's done" | Not applicable |
+| Someone else's change failed | No color | None | Not applicable |
+| GitHub can't be reached | Dimmed | None | It reconnects |
+
+**Details**
+
+- "Longer than usual" means longer than 9 in 10 recent waits for that kind of runner, and at least 5 minutes. Until there are 20 recorded waits, the threshold is 10 minutes.
+- Failures within 5 minutes of each other become one notification, such as "3 changes failed". Clicking it opens the popover with those changes first.
+- Red beats orange. The popover shows both.
+- A failed change stays in the list until it's fixed or a day passes, even after the bird clears.
+- After sleep or a lost connection, the app catches up and sends at most one summary notification.
+- Failure and long-wait notifications are on by default. macOS asks for permission the first time there is something to send.
+- Color is never the only signal. Each state also has its own icon shape and a VoiceOver label.
+
+The times and counts above are starting points. Review them after a week of real use.
+
+## The popover
+
+One row per change, sorted by what needs attention. This example uses invented changes.
+
+```text
+WAITING
+  Fix snapshot listener leak                    8m
+  Peerless #212 · 8 of 9 jobs done
+    1 job needs a Mac. OAHU #1093 is using all 5.
+    A Mac usually frees up in about 6m
+    [Open on GitHub]  [Cancel OAHU run…]
+
+FAILED
+  Publish Places 9.4                       12m ago
+  Google APIs · main · places-publish failed
+
+RUNNING
+  Package the Mac host                   ~14m left
+  OAHU #1093 · 4 of 11 jobs done
+
+3 passed today · 4 from others
+--------------------------------------------------
+Macs  # # # # #  Full                7 of 20 total
+```
+
+- A waiting row says what is in the way and offers the action next to it.
+- A failed job appears on its row immediately, even while the rest of the change is running.
+- Time estimates come from past runs of the same workflow. With too little history, the app shows none.
+- When coverage is incomplete, the explanation says "probably" or "can't tell".
+- Clicking a change's title opens it in the window.
+
+## The window
+
+The window has two main areas. **Changes** is the home view and answers what the popover can't: why did this take so long? **All jobs** monitors everything that is live.
+
+### Changes
+
+```text
+All jobs           14  |
+Now                    | Fix snapshot listener leak
+  Fix snapshot…        | Peerless #212 · pushed 2:12 pm
+  Publish Places 9.4   | Waiting 8m for a Mac, longer than your usual 3m.
+  Package the Mac host | OAHU #1093 took the last one at 2:30.
+Earlier today          |
+  Tidy keyed lists     |                2:00     2:15     2:30   Now
+  Bump emulator image  | This change
+Look back              |   iOS library                      ......|
+  Waits and usage      |   macOS restore       ......====         |
+                       |   Android tests        =============     |
+                       | Your 5 Macs
+                       |   Mac 1        ooooooooooooo#############|
+                       |   Mac 2        ooooooooooo===############|
+                       |   …
+                       | . waiting  = this change  # #1093  o #1091
+```
+
+- The change's jobs and the Mac slots share one clock. Looking straight down from a wait shows what held the runners.
+- Mac rows are slots, not specific machines. The app works them out from job start and finish times.
+- **Waits and usage** replaces Usage history. It shows typical waits, busy hours and which repositories use the most Mac time.
+- The demo stays available from the menu.
+
+### All jobs
+
+A live table of every queued, waiting, pending, requested and running job the app can see, across all repositories and whoever started it. It suits a second display or a busy day.
+
+```text
+All jobs    8 running · 5 queued · 1 pending  Macs 5 of 5 · 7 of 20 total
+[Status: live v]  [Repository: all v]  [Runner: all v]        [Find jobs]
+
+Status    Job                  Change          Runner           Time
+Queued    iOS library          Peerless #212   xcode-27           8m
+Queued    iOS library          Peerless #213   xcode-27           4m
+Pending   Publish docs         OAHU            ubuntu-latest      1m
+Running   Package Mac host     OAHU #1093      xcode-27          17m
+Running   validate             Google APIs     Self-hosted Mac    3m
+…
+```
+
+- Jobs that haven't started come first, longest wait at the top. Click a column heading to sort by it instead.
+- Each job names its change. Selecting a job shows its details, with links to that change and to GitHub.
+- Queued, waiting, pending and requested stay separate because they have different causes. Hovering over a status explains it.
+- The hosted total leaves out self-hosted jobs, so it can be lower than the number running.
+- Finished jobs are hidden by default. A status filter brings recent ones back.
+- Workflows that GitHub hasn't created jobs for yet appear as their own rows and are not counted as jobs.
+- Rows from repositories checked less often show their age. Waiting, pending and requested jobs in unwatched repositories may be missing because the app doesn't check for those today. The table says so.
+- Search covers jobs, changes, workflows, branches, repositories and runner labels.
+- A selected job stays selected as rows move.
+
+## First run
+
+Setup is one screen with the answers filled in where possible.
+
+1. **Account.** Use the existing GitHub CLI login. If there isn't one, show `gh auth login` to copy, continue once it succeeds, and offer the demo.
+2. **Repositories.** List those with recent Actions activity. Preselect the ones the user owns. Offer ones they contribute to, unselected, because the owner's other work may not be visible.
+3. **Plan.** Ask for the GitHub plan instead of runner limits. Offer Free, Pro and Other, where Other accepts custom numbers.
+
+| Plan | Mac jobs at once | All hosted jobs at once |
+|---|---|---|
+| Free | 5 | 20 |
+| Pro | 5 | 40 |
+
+These come from [GitHub's limits](https://docs.github.com/en/actions/reference/limits), checked on 30 December 2026. GitHub can raise them for an account, so they remain editable.
+
+After Start, the popover fills in as results arrive and says that other repositories are still being checked. Unwatched repositories the user owns still count toward capacity.
+
+A built-in "Sign in with GitHub" should replace the GitHub CLI requirement before the app is promoted widely.
+
+## Cancel and re-run
+
+- The first use asks whether QueueCanary may make changes on GitHub. It can be turned off in Settings.
+- Cancelling always asks for confirmation. It names the run and how many jobs will stop.
+- Cancel applies to one workflow run, not to every run in a change. Re-run applies to a run's failed jobs.
+- The row shows the request as pending until GitHub reports the new state. A failed request says so and changes nothing.
+- The buttons appear only for repositories where the account can write.
+
+GitHub requires the `repo` scope for [both actions](https://docs.github.com/en/rest/actions/workflow-runs) when using a classic token or OAuth app.
+
+## Privacy
+
+Showing yesterday's change means saving more than the app does now. The local database would add change titles, branch names, commit IDs, job names and results. It would still leave out logs and credentials.
+
+- Keep the seven-day limit and the clear-history command.
+- Update the README's description of saved data in the same pull request that starts saving it.
+- Notifications show titles, which may come from private repositories. Offer a setting that hides them.
+
+## Build order
+
+Each step is its own pull request with offline replay coverage.
+
+| Step | Deliverable | Ready when |
+|---|---|---|
+| 1. Changes | Read titles, commits, triggering accounts, events and pull requests from workflow runs. Group runs into changes. | Several workflows from one push form one change. A new push updates its pull request's row. Capacity totals do not move. |
+| 2. Memory | Save changes and jobs for seven days. Load every recently finished run, not just the newest. | A restart keeps today's failures. Runs that finish during sleep appear after waking. |
+| 3. Popover and bird | Replace the popover and menu bar item. | The replay shows each bird state. A wait names what is holding the runners, or says it can't tell. |
+| 4. Notifications | Add the alert rules. | A simulated clock covers thresholds, grouping, clearing and waking from sleep. Nothing is announced twice. |
+| 5. Window | Replace the dashboard with Changes and its shared timeline. Rework the current table into All jobs. | A selected change or job stays selected through updates. Gaps in the data show as gaps. All jobs matches the capacity totals for the same owner and sample. |
+| 6. Setup | Remove the built-in account and repository assumptions. | A fresh account reaches a useful popover without editing code. |
+| 7. Cancel and re-run | Add the first write requests. | Tests prove nothing is sent without permission and confirmation. |
+
+**What the code needs first.** The GitHub reader currently keeps a run's name, branch, number and status. It drops the title, commit, account and pull request. For each watched repository, it loads jobs for active runs and only the newest finished run, and the database saves no results. Steps 1 and 2 come first because the screens depend on them. The GitHub client only supports reads, so step 7 needs a separate write path.
+
+## Open questions
+
+- **Should the bird turn red at the first failed job?** This design waits for the whole change to finish, which could delay the news by half an hour on a long run.
+- **Should Failed come above Waiting in the popover?** Waiting is first because explaining it is what makes this app different, but the bird treats failure as more urgent.
+- **Can runs from forks be matched to their pull requests reliably?** Check what GitHub returns for them during step 1. The fallback is grouping by branch and commit.
+- **How much does the extra history cost in API requests?** Measure it in step 2 against the existing request budget.

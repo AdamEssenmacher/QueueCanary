@@ -2,6 +2,8 @@
 
 **Working plan · 29 December 2026 · First release for daily use**
 
+The [design proposal](design.md) replaces the screen design below for the next version.
+
 QueueCanary answers three questions from the Mac menu bar. Which builds are waiting? Which runners do they need? How much of the relevant owner's capacity can I see?
 
 The first release succeeds when Adam can check the four projects below, tell an observed capacity limit from a possible delay, and open the right GitHub job without searching across tabs. It should also let someone try the same experience offline from a fresh checkout.
