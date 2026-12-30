@@ -64,6 +64,44 @@ internal static partial class ProfileFixtures
         Console.WriteLine("PASS same-name watchlist edits preserve only in-scope owner coverage");
     }
 
+    private static async Task LoginRecovery()
+    {
+        foreach (int outage in new[] { 30, 870, 871 })
+        {
+            var clock = new SessionClock();
+            var api = new Api { Account = Other, Running = ["e", "b"] };
+            var history = new History();
+            var session = new MonitorSession(historyFor: _ => history, source: api, timeProvider: clock);
+            session.SetLive(true);
+            await Settled(session);
+            await session.PendingHistory;
+            int inventories = api.Inventories;
+            string segment = history.Batches.Last().Session;
+
+            clock.Second += 30;
+            api.IdentityFailure = "GitHub timed out";
+            session.Pulse();
+            await Settled(session);
+            Check(session.Coverage.Current.Personal is { Checked: 0, Total: 5, Macs: 0 } &&
+                session.Jobs.Items.Count == 2 && session.Jobs.Items.All(j => j.Frozen > 0),
+                "An unverified login hides every reading from the estimate");
+
+            // Read the first recovered batch. A longer outage also makes the next scan due.
+            clock.Second += outage;
+            int writes = history.Batches.Count;
+            session.Refresh(true);
+            await Settled(session);
+            await session.PendingHistory;
+            var recovered = history.Batches.Skip(writes).First(b => b.Watched != null);
+            bool fresh = outage + 30 <= 900;
+            var owner = recovered.Owners.Single();
+            Check(owner.Complete == fresh && owner.Macs == (fresh ? 2 : 1) && recovered.Session != segment,
+                $"After {outage}s expected {(fresh ? "retained" : "expired")} background readings, got {owner}");
+            if (outage == 30) Check(api.Inventories == inventories, "A brief timeout must not trigger a scan");
+        }
+        Console.WriteLine("PASS login recovery restores recent background readings and expires old ones");
+    }
+
     private sealed class SessionClock : TimeProvider
     {
         public int Second = 1_800_000_000;
@@ -256,8 +294,9 @@ internal static partial class ProfileFixtures
         private void CheckCoverage(int writes, string segment)
         {
             var owner = session.Coverage.Current.Personal;
-            // A successful watched refresh cannot certify a stale background job.
-            bool staleBackground = LoginFailed || DiscoveryPaused || (state == Condition.WatchedLimited && action == Transition.Wake);
+            // A verified login restores recent background readings. Discovery errors and sleep need a new scan.
+            bool loginRecovered = state == Condition.LoginLimited && action == Transition.Manual;
+            bool staleBackground = (LoginFailed && !loginRecovered) || DiscoveryPaused || (state == Condition.WatchedLimited && action == Transition.Wake);
             var job = session.Jobs.Items.Single(j => j.Repository == "fixture-owner/e");
             Check(owner.Total == 5 && (job.Frozen > 0) == staleBackground &&
                 owner.Macs == session.Jobs.Items.Count(j => j.Frozen == 0 && j.Mac && j.Status == "Running") &&
@@ -287,18 +326,9 @@ internal static partial class ProfileFixtures
         {
             // Advance without sleeping. A paused reader must resume at its deadline.
             int deadline = Math.Max(session.Connection.Current.NextRetry, session.Coverage.Current.BlockedUntil);
-            if (state == Condition.LoginLimited && action == Transition.Manual)
-            {
-                Check(session.Coverage.Current.Personal is { Checked: 4, Macs: 1 },
-                    "Manual login recovery refreshes watched observations only");
-                session.ScanOwners();
-                await Finish();
-                Check(session.Coverage.Current.Personal is { Checked: 5, Macs: 2 } &&
-                    history.Batches.Last().Owners.Single().Complete, "Verified scan restores the background Mac");
-            }
             if (deadline == 0) return;
             clock.Second = deadline - 1;
-            int calls = api.Calls;
+            int calls = api.Calls, inventories = api.Inventories;
             if (DiscoveryPaused) session.ScanOwners(); else session.Pulse();
             await Finish();
             Check(api.Calls == calls, "Read before deadline");
@@ -308,10 +338,8 @@ internal static partial class ProfileFixtures
             Check(api.Calls > calls && session.Connection.Current.NextRetry == 0 &&
                 session.Coverage.Current.BlockedUntil == 0 && session.Health.Current.RateLimitedUntil == 0,
                 "Reader did not recover at deadline");
-            // An identity failure made all prior background observations stale.
-            // Only a fresh scan can revalidate them when no edit requested one.
-            if (LoginFailed && !Edit && action != Transition.Wake) session.ScanOwners();
-            await Finish();
+            if (LoginFailed && !Edit && action != Transition.Wake)
+                Check(api.Inventories == inventories, "Login recovery must not repeat the owner scan");
             Check(session.Coverage.Current.Personal is { Checked: 5, Total: 5, Macs: 2, Issue: "" } &&
                 history.Batches.Last().Owners.Single().Complete, "Recovery did not restore full coverage");
         }

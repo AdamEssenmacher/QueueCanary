@@ -63,11 +63,9 @@ public sealed partial class MonitorSession
         StartHistorySegment();
     }
 
-    private void MarkStale(string issue)
+    private void MarkWatchedStale(string issue)
     {
         samples = samples.Select(s => s with { Error = issue }).ToArray();
-        foreach (var key in background.Keys.ToArray())
-            background[key] = background[key].Select(s => s with { Error = issue }).ToArray();
         health.Set(health.Current with { Gaps = health.Current.Gaps + 1 });
     }
 
@@ -78,7 +76,9 @@ public sealed partial class MonitorSession
         // Keep the last view and its selection, but never bridge the sleep interval.
         nextScan = 0;
         string issue = AutomaticRefreshPaused ? connection.Current.Issue : "Reconnecting";
-        MarkStale(issue);
+        MarkWatchedStale(issue);
+        foreach (var key in background.Keys.ToArray())
+            background[key] = background[key].Select(s => s with { Error = issue }).ToArray();
         connection.Set(connection.Current with { Issue = issue, Refreshing = false });
         Publish(false);
         Refresh();

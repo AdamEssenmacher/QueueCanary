@@ -122,6 +122,7 @@ internal static partial class ProfileFixtures
         await PausedWatchlist();
         await SameNameAcrossOwners();
         await TransitionMatrix();
+        await LoginRecovery();
         await DiscoverySchedule();
         await PendingClear();
         Console.WriteLine("PASS profile migration, account switching, delayed history, stable selection and empty inventory");

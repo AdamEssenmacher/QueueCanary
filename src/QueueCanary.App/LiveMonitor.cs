@@ -41,6 +41,8 @@ public sealed partial class MonitorSession
     private int lastAttempt;
     private long? lastAccountId;
     private int failures;
+    // Hide background readings while the login is unverified, without discarding them.
+    private string identityIssue = "";
     private readonly TimeProvider clock;
     private static int Seconds(TimeProvider clock) => checked((int)clock.GetUtcNow().ToUnixTimeSeconds());
     private int Now => Seconds(clock);
@@ -75,6 +77,7 @@ public sealed partial class MonitorSession
         polling = new(clock);
         storage = null;
         samples = [];
+        identityIssue = "";
         clearedAt = 0;
         StartHistorySegment();
         requestNumber++;
@@ -196,6 +199,8 @@ public sealed partial class MonitorSession
             var account = await GitHubAccount.ReadAsync(api, token);
             token.ThrowIfCancellationRequested();
             if (profile?.Account != account) await Activate(account, token);
+            // The same login owns the retained background readings. Their age limit still applies.
+            identityIssue = "";
             token.ThrowIfCancellationRequested();
             // Manual refresh may check for a different CLI login during a pause.
             // Only poll repositories if the verified account has budget.
@@ -249,7 +254,8 @@ public sealed partial class MonitorSession
         else if (profile != null)
         {
             StartHistorySegment();
-            MarkStale(issue);
+            identityIssue = issue;
+            MarkWatchedStale(issue);
         }
         lastAttempt = Now;
         failures = Math.Min(failures + 1, 5);
@@ -271,7 +277,8 @@ public sealed partial class MonitorSession
     {
         int now = Now;
         var others = background.Values.SelectMany(s => s)
-            .Select(s => s.Fresh && now - s.Observed > 900 ? s with { Error = "Stale" } : s).ToArray();
+            .Select(s => !s.Fresh ? s : identityIssue.Length > 0 ? s with { Error = identityIssue }
+                : now - s.Observed > 900 ? s with { Error = "Stale" } : s).ToArray();
         var all = samples.Concat(others).ToArray();
         var context = BuildCoverage(all);
         var usage = context.Personal;
