@@ -21,21 +21,26 @@ public sealed record Change(string Id, Repository Project, string Title, string 
 {
     public string Name => PullRequest > 0 ? $"#{PullRequest}" : Branch;
 
-    /// Group one repository's runs. Jobs may be missing for finished runs.
-    public static Change[] Group(Repository project, IEnumerable<Workflow> runs, IEnumerable<Job> jobs, string login)
+    /// Sort runs into changes, keeping only the latest attempt of each run.
+    public static IEnumerable<IGrouping<string, Workflow>> Sort(IEnumerable<Workflow> runs)
     {
-        // A rerun replaces the earlier attempt of the same run.
         var latest = runs.GroupBy(r => r.Id).Select(g => g.MaxBy(r => r.Attempt)!).ToArray();
         var pulls = latest.Where(r => r.Origin.Event == "pull_request" || IsPush(r) && r.Origin.PullRequest > 0)
             .Select(Head).ToHashSet();
+        return latest.GroupBy(run => run.Origin.Event switch
+        {
+            "pull_request" or "push" when pulls.Contains(Head(run)) => $"pull/{Head(run)}",
+            "push" => $"push/{run.Branch}/{run.Origin.Commit}",
+            _ => $"run/{run.Id}"
+        });
+    }
+
+    /// Group one repository's runs. Jobs may be missing for finished runs.
+    public static Change[] Group(Repository project, IEnumerable<Workflow> runs, IEnumerable<Job> jobs, string login)
+    {
         var byRun = jobs.ToLookup(j => (j.RunId, j.Attempt));
 
-        return latest.GroupBy(run => run.Origin.Event switch
-            {
-                "pull_request" or "push" when pulls.Contains(Head(run)) => $"pull/{Head(run)}",
-                "push" => $"push/{run.Branch}/{run.Origin.Commit}",
-                _ => $"run/{run.Id}"
-            })
+        return Sort(runs)
             .Select(group =>
             {
                 // Run IDs increase. A rerun of an old commit must not make that commit current again.

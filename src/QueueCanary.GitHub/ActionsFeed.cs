@@ -96,17 +96,23 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
             if (latest.Status != "completed") active[key] = latest;
         }
 
-        // Keep a finished run while others for its commit continue, even after newer runs push it off the page.
         var known = runs.ToDictionary(r => (r.Id, r.Attempt));
         foreach (var (key, run) in targets) known[key] = run;
-        var commits = active.Values.Select(r => r.Origin.Commit).Where(c => c.Length > 0).ToHashSet();
-        foreach (var run in prior.Runs.Where(r => !r.Active && commits.Contains(r.Origin.Commit)))
-            known.TryAdd((run.Id, run.Attempt), run);
         // Remember pull request numbers that GitHub stops reporting.
         var numbers = prior.Runs.Where(r => r.Origin.PullRequest > 0)
             .GroupBy(r => r.Id).ToDictionary(g => g.Key, g => g.First().Origin.PullRequest);
-        var seen = known.Values.Select(r => r.Origin.PullRequest == 0 && numbers.TryGetValue(r.Id, out int number)
+        var current = known.Values.Select(r => r.Origin.PullRequest == 0 && numbers.TryGetValue(r.Id, out int number)
             ? r with { Origin = r.Origin with { PullRequest = number } } : r).ToArray();
+        // Newer runs push finished ones off the page. While a change is still visible,
+        // keep the finished runs of its newest commit because they decide its result.
+        var finished = prior.Runs.Where(r => !r.Active && !known.ContainsKey((r.Id, r.Attempt)));
+        var seen = Change.Sort(current.Concat(finished))
+            .Where(g => g.Any(r => known.ContainsKey((r.Id, r.Attempt))))
+            .SelectMany(g =>
+            {
+                string newest = g.MaxBy(r => r.Id)!.Origin.Commit;
+                return g.Where(r => known.ContainsKey((r.Id, r.Attempt)) || r.Origin.Commit == newest);
+            }).ToArray();
 
         var jobs = new Dictionary<string, Job>();
         var waiting = new List<WaitingRun>();

@@ -118,6 +118,76 @@ internal static class ChangeFixtures
         Assert(kept.Name == "#7", "Remember the number after the pull request closes");
         Assert(kept.Status == ChangeStatus.Failed, "Keep a failed sibling after it leaves the recent page");
         Assert(requests == 9, $"Account, five statuses, recent runs and two job lists, saw {requests}");
+        await Retention();
+    }
+
+    // Runs that decide a change must outlive the ten-run page, whichever run finishes last.
+    private static async Task Retention()
+    {
+        var api = new PageApi();
+        var feed = new ActionsFeed(api, TimeProvider.System);
+        var sample = ProjectSample.Empty(Replay.Oahu);
+        async Task<Change> Next(string page, params PageRun[] runs)
+        {
+            api.Runs = runs;
+            api.Page = page.Split(',').Select(long.Parse).ToArray();
+            sample = (await feed.RefreshAsync(Me, [sample], CancellationToken.None)).Single();
+            Assert(sample.Fresh, sample.Error);
+            return Change.Group(sample.Project, sample.Runs, sample.Jobs, Me).Single(c => c.Branch == "topic");
+        }
+
+        PageRun failed = new(1, "a", "failure"), passed = new(3, "a", "success"), other = new(9, "z", "success", "other");
+        Assert((await Next("3,1", failed, passed with { Conclusion = null })).Status == ChangeStatus.Failed, "Failed sibling");
+        Assert((await Next("9,3", failed, passed, other)).Status == ChangeStatus.Failed, "The last run finishing keeps the failure");
+        Assert((await Next("9,3", failed, passed, other)).Status == ChangeStatus.Failed, "Later refreshes keep the failure");
+
+        sample = ProjectSample.Empty(Replay.Oahu);
+        PageRun old = new(1, "a", null), current = new(2, "b", "failure");
+        Assert((await Next("2,1", old, current)).Status == ChangeStatus.Failed, "The newest commit decides");
+        Assert((await Next("9", old, current, other)) is { Status: ChangeStatus.Failed, Active: true },
+            "An older active run keeps the newest commit's result");
+        old = old with { Conclusion = "success" };
+        Assert((await Next("9,1", old, current, other)) is { Status: ChangeStatus.Failed, Active: false },
+            "An older run finishing cannot replace the newest result");
+
+        // Only the newest commit is retained, so a long-lived branch cannot grow without bound.
+        for (int id = 10; id < 30; id++) await Next($"{id}", new PageRun(id, $"c{id}", "success"));
+        Assert(sample.Runs.Length == 1, $"Superseded finished runs are dropped, kept {sample.Runs.Length}");
+    }
+
+    private sealed record PageRun(long Id, string Commit, string? Conclusion, string Branch = "topic")
+    {
+        public string Status => Conclusion == null ? "in_progress" : "completed";
+    }
+
+    private sealed class PageApi : IGitHubApi
+    {
+        public PageRun[] Runs = [];
+        public long[] Page = [];
+
+        public Task<JsonElement> GetAsync(string path, CancellationToken cancellation)
+        {
+            static Task<JsonElement> Json(object o) => System.Threading.Tasks.Task.FromResult(JsonSerializer.SerializeToElement(o));
+            static object Run(PageRun r) => new
+            {
+                id = r.Id, run_number = 1, run_attempt = 1, name = "CI", head_branch = r.Branch, status = r.Status,
+                conclusion = r.Conclusion, @event = "pull_request", display_title = "Ship it", head_sha = r.Commit,
+                actor = new { login = Me }, head_repository = new { full_name = Home }
+            };
+            if (path == "user") return Json(new { login = Me });
+            if (path.Contains("status="))
+            {
+                var match = Runs.Where(r => path.Contains($"status={r.Status}&")).Select(Run).ToArray();
+                return Json(new { total_count = match.Length, workflow_runs = match });
+            }
+            if (path.EndsWith("runs?per_page=10"))
+                return Json(new { workflow_runs = Page.Select(id => Run(Runs.Single(r => r.Id == id))).ToArray() });
+            var run = Runs.Single(r => path.Contains($"/runs/{r.Id}/"));
+            return path.Contains("/jobs?")
+                ? Json(new { total_count = 1, jobs = new[] { new { id = run.Id, name = "Build", status = run.Status,
+                    conclusion = run.Conclusion, labels = new[] { "xcode-27" }, started_at = "2026-01-01T00:00:00Z" } } })
+                : Json(Run(run));
+        }
     }
 
     private sealed class RunsApi : IGitHubApi
