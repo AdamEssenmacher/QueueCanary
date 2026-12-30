@@ -1,5 +1,12 @@
 import SwiftUI
 
+// Check Swift lifetimes separately from the .NET subscription count. Only the
+// offline smoke test touches this weak table, on the main actor.
+@MainActor
+private enum SmokeModels {
+    static let presented = NSHashTable<Monitor>.weakObjects()
+}
+
 struct MonitorScreen: View {
     let model: Monitor
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -21,6 +28,11 @@ struct MonitorScreen: View {
         }
         .onChange(of: model.sample.tick, initial: true) { _, tick in
             guard smoke else { return }
+            if model.expanded && tick == 52 {
+                let retained = SmokeModels.presented.allObjects.filter { $0 !== model }.count
+                print("Retained closed Swift models: \(retained)")
+            }
+            SmokeModels.presented.add(model)
             print("Swift \(model.expanded ? "dashboard" : "popover") \(tick)")
             fflush(stdout)
             if tick == 0 {

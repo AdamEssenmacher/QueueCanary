@@ -42,6 +42,7 @@ public sealed partial class AppDelegate : NSApplicationDelegate
     private NSObject? closeObserver;
     private OahuContainer? popupScreen;
     private NSWindow? dashboard;
+    private NSObject? dashboardObserver;
     private OahuContainer? dashboardScreen;
     private NSTimer? timer;
     private NSObject? sleepObserver;
@@ -177,9 +178,15 @@ public sealed partial class AppDelegate : NSApplicationDelegate
     {
         closeObserver?.Dispose();
         closeObserver = null;
+        var closed = popover;
+        var content = popupScreen;
         popover = null;
-        popupScreen?.Dispose();
         popupScreen = null;
+        // OAHU closes subscriptions but intentionally leaves a usable hosting
+        // controller. We never reuse it. Release both native wrappers on close.
+        content?.Dispose();
+        closed?.Dispose();
+        content?.ViewController.Dispose();
     }
 
     private void ShowDashboard()
@@ -197,7 +204,10 @@ public sealed partial class AppDelegate : NSApplicationDelegate
             dashboard.Center();
             if (!Testing && !NSProcessInfo.ProcessInfo.Arguments.Contains("--live-smoke"))
                 dashboard.FrameAutosaveName = "QueueCanaryDashboard";
-            dashboard.WillClose += DashboardClosed;
+            // Subscribing to the .NET WillClose event installs a window delegate.
+            // Observe the notification directly to avoid retaining SwiftUI table views.
+            dashboardObserver = NSNotificationCenter.DefaultCenter.AddObserver(
+                NSWindow.WillCloseNotification, DashboardClosed, dashboard);
         }
 
         if (Testing)
@@ -211,12 +221,22 @@ public sealed partial class AppDelegate : NSApplicationDelegate
         }
     }
 
-    private void DashboardClosed(object? sender, EventArgs args)
+    private void DashboardClosed(NSNotification notification)
     {
-        dashboard!.WillClose -= DashboardClosed;
+        dashboardObserver?.Dispose();
+        dashboardObserver = null;
+        var closed = dashboard;
+        var content = dashboardScreen;
         dashboard = null;
-        dashboardScreen?.Dispose();
         dashboardScreen = null;
+        content?.Dispose();
+        // AppKit is still closing the window. Release only the captured pair,
+        // on the next turn, in case another dashboard opens in the meantime.
+        BeginInvokeOnMainThread(() =>
+        {
+            closed?.Dispose();
+            content?.ViewController.Dispose();
+        });
     }
 
     public override void WillTerminate(NSNotification notification)
@@ -232,6 +252,7 @@ public sealed partial class AppDelegate : NSApplicationDelegate
         dashboard?.Close();
         popupScreen?.Dispose();
         dashboardScreen?.Dispose();
+        dashboardObserver?.Dispose();
         NSStatusBar.SystemStatusBar.RemoveStatusItem(status);
     }
 }

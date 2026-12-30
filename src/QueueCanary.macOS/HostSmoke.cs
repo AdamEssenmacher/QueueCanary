@@ -159,11 +159,11 @@ public sealed partial class AppDelegate
             dashboard!.Close();
             await Task.Delay(100);
             CheckScreens(0);
-            // Distinguish transient native views awaiting managed collection from retained views.
-            GC.Collect();
+            // Reopen without forcing GC. Swift checks the weak references to the
+            // previous dashboard and all closed popovers when it renders tick 52.
             await Task.Delay(500);
             process.Refresh();
-            Console.WriteLine($"After close and collection: {process.WorkingSet64 / 1048576} MiB resident");
+            Console.WriteLine($"After close: {process.WorkingSet64 / 1048576} MiB resident");
             session.Advance();
             Check(ApplicationShouldHandleReopen(app, false), "Dock reopen");
             Console.WriteLine("PASS regular activation, menu bar and dashboard reopen");
