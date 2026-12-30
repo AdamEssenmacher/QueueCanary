@@ -2,32 +2,41 @@ import SwiftUI
 import Charts
 
 // GitHub repository names may be status labels, but cannot contain "@".
-private enum ActivityScope {
+private struct ActivityScope: Equatable {
     static let prefix = "@status/"
     static func status(_ name: String) -> String { prefix + name }
 
-    struct WatchedRoute: Equatable {
-        let owner: String
-        let key: String
-    }
+    private var watched: [String: String] = [:]
+    private(set) var otherKeys: Set<String> = []
 
-    static func afterWatchlistChange(_ scope: String?, from old: [WatchedRoute], to new: [WatchedRoute]) -> String? {
-        guard let scope else { return nil }
-        // Discovery uses owner/repository. Watched jobs use the profile's key and casing.
-        if let watched = new.first(where: { "\($0.owner)/\($0.key)".caseInsensitiveCompare(scope) == .orderedSame }) {
-            return watched.key
+    init(_ projects: some Sequence<ProjectRow>, owner: String) {
+        for project in projects {
+            if project.watched {
+                // Discovery uses owner/repository. Watched jobs use the profile's key and casing.
+                watched["\(project.owner)/\(project.key)".lowercased()] = project.key
+            } else if !project.preset && project.owner == owner {
+                otherKeys.insert(project.key)
+            }
         }
-        if old.contains(where: { $0.key == scope }) && !new.contains(where: { $0.key == scope }) { return "" }
-        return scope
     }
 
-    static func includes(_ scope: String?, repository: String, status name: String) -> Bool {
-        scope == nil || scope == "" || scope == repository || scope == status(name)
+    // A saved destination and a live sidebar selection must agree on which routes still exist.
+    func resolve(_ scope: String) -> String {
+        if scope == "@other" { return otherKeys.isEmpty ? "" : scope }
+        if scope.isEmpty || scope.hasPrefix("@") { return scope }
+        if scope.contains("/") { return watched[scope.lowercased()] ?? scope }
+        return watched.values.contains(scope) ? scope : ""
+    }
+
+    func includes(_ scope: String?, repository: String, status name: String) -> Bool {
+        scope == nil || scope == "" || scope == repository || scope == Self.status(name)
+            || (scope == "@other" && otherKeys.contains(repository))
     }
 }
 
 struct Dashboard: View {
     let model: Monitor
+    private let routes: ActivityScope
     @State private var scope: String? = ""
     @State private var contributor = false
     @State private var othersExpanded = false
@@ -41,9 +50,11 @@ struct Dashboard: View {
 
     init(model: Monitor) {
         self.model = model
+        let routes = ActivityScope(model.projects, owner: model.sample.owner)
+        self.routes = routes
         let target = model.destination.repository
-        let removed = model.connection.live && model.projects.contains { $0.key == target && $0.preset && !$0.watched }
-        let repository = removed || ["@find", "@diagnostics", "@settings"].contains(target) ? "" : target
+        let route = model.connection.live ? routes.resolve(target) : target
+        let repository = ["@find", "@diagnostics", "@settings"].contains(route) ? "" : route
         let startHistory = model.connection.live && ProcessInfo.processInfo.arguments.contains("--history")
         _scope = State(initialValue: startHistory && repository.isEmpty ? "@history" : repository)
         _contributor = State(initialValue: model.connection.live && model.projects.contains {
@@ -56,9 +67,6 @@ struct Dashboard: View {
     private var live: Bool { model.connection.live }
     private var available: Bool { !live || stats.checked > 0 }
     private var sample: Snapshot { model.sample }
-    private var watchedRoutes: [ActivityScope.WatchedRoute] {
-        model.watchlist.map { .init(owner: $0.owner, key: $0.key) }
-    }
     private var selectedProject: ProjectRow? { model.projects.first { $0.key == scope } }
     private var title: String {
         if scope == "@other" { return "Other repositories" }
@@ -74,10 +82,8 @@ struct Dashboard: View {
     }
 
     private var rows: [JobRow] {
-        let otherKeys = Set(model.projects.filter { !$0.preset && $0.owner == sample.owner }.map(\.key))
         let filtered = model.jobs.filter { job in
-            let included = ActivityScope.includes(scope, repository: job.repository, status: job.status)
-                || (scope == "@other" && otherKeys.contains(job.repository))
+            let included = routes.includes(scope, repository: job.repository, status: job.status)
             if !query.isEmpty && ![job.name, job.workflow, job.project, job.branch, job.labels, job.result]
                 .contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return false }
             switch runner {
@@ -122,10 +128,11 @@ struct Dashboard: View {
             } else { contributor = false }
         }
         .onChange(of: live) { _, _ in contributor = false }
-        .onChange(of: watchedRoutes) { previous, current in
-            // A popover destination is a navigation event. The sidebar owns the current selection.
-            let next = ActivityScope.afterWatchlistChange(scope, from: previous, to: current)
-            guard live, next != scope else { return }
+        .onChange(of: routes) { _, current in
+            // The sidebar owns the selection between popover navigation events.
+            guard live, let selected = scope else { return }
+            let next = current.resolve(selected)
+            guard next != selected else { return }
             scope = next
             guard next == "" else { return }
             query = ""
@@ -143,8 +150,9 @@ struct Dashboard: View {
             default: break
             }
             query = ""
-            scope = target.repository
-            if target.repository == "@other" || model.projects.contains(where: { $0.key == target.repository && !$0.watched }) { othersExpanded = true }
+            let next = live ? routes.resolve(target.repository) : target.repository
+            scope = next
+            if next == "@other" || model.projects.contains(where: { $0.key == next && !$0.watched }) { othersExpanded = true }
             runner = "All runners"
             selection = nil
             if ProcessInfo.processInfo.arguments.contains("--smoke"), model.sample.tick == 1 {
@@ -154,27 +162,7 @@ struct Dashboard: View {
         .onChange(of: model.sample.tick) { _, tick in
             guard ProcessInfo.processInfo.arguments.contains("--smoke") else { return }
             if tick == 1, scope == "oahu", rows.count == 12 {
-                let running = ActivityScope.status("Running")
-                if ActivityScope.includes("Running", repository: "Running", status: "Queued"),
-                   !ActivityScope.includes("Running", repository: "Example", status: "Running"),
-                   ActivityScope.includes(running, repository: "Example", status: "Running"),
-                   !ActivityScope.includes(running, repository: "Running", status: "Queued") {
-                    print("PASS distinct status routes")
-                }
-                let a = ActivityScope.WatchedRoute(owner: "fixture-owner", key: "a")
-                let b = ActivityScope.WatchedRoute(owner: "fixture-owner", key: "b")
-                let watched = [a, b]
-                let promoted = ActivityScope.afterWatchlistChange("fixture-owner/b", from: [a], to: watched)
-                if promoted == "b",
-                   ActivityScope.includes(promoted, repository: "b", status: "Running"),
-                   !ActivityScope.includes(promoted, repository: "a", status: "Running"),
-                   ActivityScope.afterWatchlistChange("fixture-owner/B", from: [a], to: watched) == "b",
-                   ActivityScope.afterWatchlistChange("other/b", from: [a], to: watched) == "other/b",
-                   ActivityScope.afterWatchlistChange("b", from: watched, to: [b]) == "b",
-                   ActivityScope.afterWatchlistChange("b", from: watched, to: [a]) == "",
-                   ActivityScope.afterWatchlistChange(running, from: watched, to: [b]) == running {
-                    print("PASS watchlist selection")
-                }
+                ActivityScope.checkSelection()
                 print("PASS project route")
                 fflush(stdout)
             }
@@ -283,7 +271,7 @@ struct Dashboard: View {
                     ForEach(model.projects.filter { $0.owner == sample.owner && $0.watched }) { project in
                         projectItem(project)
                     }
-                    if !live || model.projects.contains(where: { !$0.preset && $0.owner == sample.owner }) {
+                    if !live || !routes.otherKeys.isEmpty {
                         DisclosureGroup(isExpanded: $othersExpanded) {
                             if live { Label("All other jobs", systemImage: "tray").tag("@other") }
                             ForEach(model.projects.filter { !$0.watched && $0.owner == sample.owner && ($0.running + $0.queued > 0 || $0.stale) }) { project in
@@ -488,6 +476,53 @@ private struct Activity: View {
             }
             .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) }
             .frame(height: 105)
+        }
+    }
+}
+
+private extension ActivityScope {
+    static func checkSelection() {
+        let owner = "fixture-owner"
+        func project(_ key: String, _ watched: Bool, for login: String = "fixture-owner") -> ProjectRow {
+            ProjectRow(key: key, owner: login, name: key, watched: watched, running: 1, queued: 0,
+                       stale: false, observed: 1, error: "", preset: watched)
+        }
+        let a = project("a", true), b = project("b", true)
+        let watched = ActivityScope([a, b], owner: owner)
+        let running = status("Running")
+        if watched.includes("Running", repository: "Running", status: "Queued"),
+           !watched.includes("Running", repository: "Example", status: "Running"),
+           watched.includes(running, repository: "Example", status: "Running"),
+           !watched.includes(running, repository: "Running", status: "Queued") {
+            print("PASS distinct status routes")
+        }
+        let promoted = watched.resolve("fixture-owner/b")
+        if promoted == "b",
+           watched.includes(promoted, repository: "b", status: "Running"),
+           !watched.includes(promoted, repository: "a", status: "Running"),
+           watched.resolve("fixture-owner/B") == "b",
+           watched.resolve("other/b") == "other/b",
+           ActivityScope([b], owner: owner).resolve("b") == "b",
+           ActivityScope([a], owner: owner).resolve("b") == "",
+           watched.resolve(running) == running {
+            print("PASS watchlist selection")
+        }
+
+        var disabled = b
+        disabled.watched = false
+        let before = ActivityScope([a, disabled, project("fixture-owner/b", false)], owner: owner)
+        let selected = before.resolve("@other")
+        let next = watched.resolve(selected)
+        let remaining = ActivityScope([a, b, project("fixture-owner/c", false)], owner: owner)
+        let external = ActivityScope([a, b, project("other/c", false, for: "other")], owner: owner)
+        if selected == "@other", next == "", watched.resolve("@other") == "",
+           watched.includes(next, repository: "b", status: "Running"),
+           ActivityScope([a, disabled], owner: owner).resolve(selected) == "",
+           external.resolve(selected) == "",
+           remaining.resolve(selected) == "@other",
+           remaining.includes(selected, repository: "fixture-owner/c", status: "Running"),
+           !remaining.includes(selected, repository: "b", status: "Running") {
+            print("PASS other jobs selection")
         }
     }
 }
