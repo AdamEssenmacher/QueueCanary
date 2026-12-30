@@ -19,19 +19,19 @@ public sealed partial class MonitorSession
     private const int RateLimitSeconds = 300;
 
     // Keep deadlines across account switches for the lifetime of this session.
-    private sealed class AccountPolling
+    private sealed class AccountPolling(TimeProvider clock)
     {
         public ApiBudget? Budget;
-        private int watchedUntil;
-        public int WatchedUntil => watchedUntil > Now ? watchedUntil : 0;
-        public int DiscoveryUntil { get; private set; }
+        private int watchedUntil, discoveryUntil;
+        public int WatchedUntil => watchedUntil > Seconds(clock) ? watchedUntil : 0;
+        public int DiscoveryUntil => discoveryUntil > Seconds(clock) ? discoveryUntil : 0;
 
         public void PauseWatched(int until) => watchedUntil = Math.Max(watchedUntil, until);
-        public void PauseDiscovery(int until) => DiscoveryUntil = Math.Max(DiscoveryUntil, until);
+        public void PauseDiscovery(int until) => discoveryUntil = Math.Max(discoveryUntil, until);
     }
 
     private readonly Dictionary<long, AccountPolling> accounts = [];
-    private AccountPolling polling = new();
+    private AccountPolling polling;
     private MonitoringProfile? profile;
     private string Login => profile?.Account.Login ?? "";
     private string Contributor => profile?.Contributor ?? "";
@@ -41,7 +41,9 @@ public sealed partial class MonitorSession
     private int lastAttempt;
     private long? lastAccountId;
     private int failures;
-    private static int Now => checked((int)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+    private readonly TimeProvider clock;
+    private static int Seconds(TimeProvider clock) => checked((int)clock.GetUtcNow().ToUnixTimeSeconds());
+    private int Now => Seconds(clock);
 
     public void Stop()
     {
@@ -70,7 +72,7 @@ public sealed partial class MonitorSession
     private void ResetProfile()
     {
         profile = null;
-        polling = new();
+        polling = new(clock);
         storage = null;
         samples = [];
         clearedAt = 0;
@@ -89,7 +91,7 @@ public sealed partial class MonitorSession
         Publish(false);
         if (!accounts.TryGetValue(account.Id, out var state))
         {
-            state = new();
+            state = new(clock);
             accounts.Add(account.Id, state);
         }
         polling = state;
@@ -154,15 +156,16 @@ public sealed partial class MonitorSession
 
     public void ToggleProject(string id)
     {
-        if (profile == null || !profile.Projects.Any(p => p.Id == id)) return;
+        if (profile == null || profile.Projects.FirstOrDefault(p => p.Id == id) is not { } project) return;
         var enabled = profile.Watched.ToHashSet();
-        if (!enabled.Add(id)) enabled.Remove(id);
+        bool watching = enabled.Add(id);
+        if (!watching) enabled.Remove(id);
         if (enabled.Count == 0) return;
         Stop();
         profile = profile with { Watched = enabled.Order().ToArray() };
         profiles.Save(profile);
         StartHistorySegment();
-        ResetCoverage();
+        ReconcileInventory(project, watching);
         RebuildWatchlist(profile);
         Publish(false);
         Refresh();

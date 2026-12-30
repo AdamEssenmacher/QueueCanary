@@ -50,12 +50,12 @@ public sealed partial class MonitorSession
     {
         if (storage == null || !connection.Current.Live) return;
         var state = coverage.Current;
-        CapacitySample SampleFor(OwnerStats s, bool ready) =>
-            new(s.Owner, ready && s.Total > 0 && s.Checked == s.Total && s.Issue.Length == 0,
+        CapacitySample SampleFor(OwnerStats s) =>
+            new(s.Owner, s.Total > 0 && s.Checked == s.Total && s.Issue.Length == 0,
                 s.Macs, s.Hosted, s.MacQueued, s.Queued, s.MacLimit, s.HostedLimit);
         // Incomplete observations are stored as explicit breaks, never as idle time.
-        var personal = SampleFor(state.Personal, background.ContainsKey(Login));
-        var contributor = SampleFor(state.Contributor, !Limits.IncludePublic || background.ContainsKey(Contributor));
+        var personal = SampleFor(state.Personal);
+        var contributor = SampleFor(state.Contributor);
         WatchedSample[]? readings = watched
             ? samples.Where(s => s.Fresh).Select(s => new WatchedSample(s.Project.Owner, s.Project.Name,
                 s.Observed, s.Jobs.Where(j => j.Status != JobStatus.Queued || j.Since >= clearedAt).ToArray())).ToArray()

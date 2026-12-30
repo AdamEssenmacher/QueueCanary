@@ -13,6 +13,32 @@ The offline demo stays deterministic. It can start without GitHub CLI and never 
 
 Refresh after changing the active account in GitHub CLI. Invalidate the previous owner scan, history report and selection before showing a new account. Reject results if identity changes during a read. Previously queued disk operations finish against the account that scheduled them. A missing login or empty inventory must never substitute the demo's repositories.
 
+## Monitoring invariants
+
+1. **Account isolation.** A verified numeric ID selects a profile, its history and its polling deadlines. Check identity again before publishing a batch. A confirmed switch discards the batch and its pending pause. A temporary identity failure leaves the previous view stale. A failed login lookup alone cannot charge the previous account.
+2. **Retry deadlines.** Scheduled polling, wake and watchlist edits respect both the connection retry and the watched account deadline. Background scans have their own deadline and require a verified watched snapshot. Preserve a limit reported by the underlying read if its identity recheck times out.
+3. **Manual recovery.** ⌘R can check identity immediately. A healthy account can resume polling. A paused account can only check identity until its watched deadline. A manual owner scan cannot bypass a discovery pause.
+4. **Observation preservation.** Reconcile edits by owner and case-insensitive repository ID. Keep unrelated observations and owner errors. A newly watched repository leaves background coverage before publication. A removed owned repository stays in the denominator pending inventory. Only public discovery may add a contributor repository to background coverage.
+5. **Coverage honesty.** Count each fresh job once for its owner. Keep stale rows visible and exclude them from capacity. An unknown or changed inventory stays partial until a verified list replaces it. Report gaps when any source is stale, missing or affected by a scan error. Contributor coverage always describes the configured visible subset.
+6. **History integrity.** Complete capacity samples require a nonempty verified inventory with all sources checked and no outstanding issue. Incomplete coverage records a break. Discarded or unverified batches produce no measurements. A watched refresh alone cannot revalidate stale background jobs.
+7. **Lifecycle consistency.** Sleep cancels both readers. Sleep and watchlist changes start new history segments. Wake keeps pending deadlines and stale rows. A canceled reader must never publish late results, write history or apply a pending pause.
+
+## Offline transition matrix
+
+[MonitoringTransitions.cs](../tests/QueueCanary.ReplayTests/MonitoringTransitions.cs) runs each cell with a fresh session, two in-memory history partitions and a controlled clock. The table shows which reads the event should initiate. Each case starts after a successful five-repository inventory and the indicated fault. A login limit is a one-shot failure. The unavailable login fails again on manual retry. The switch always goes to a healthy second account and back.
+
+| Event | Healthy | Login limited | Watched limited | Discovery limited | Identity unavailable |
+| --- | --- | --- | --- | --- | --- |
+| Automatic refresh | Watched | None | None | Watched | None |
+| ⌘R | Watched | Watched | Identity only | Watched | Identity only |
+| Add a watch | Both | None | None | Watched | None |
+| Remove a watch | Both | None | None | Watched | None |
+| Switch account | New profile | New profile | New profile | New profile | New profile |
+| Sleep and wake | Both | None | None | Watched | None |
+| Check now | Discovery | None | Discovery | None | None |
+
+“Both” means a watched refresh followed by discovery. “None” still permits local edits. The watched-limit fixture retains other verified watched sources, so a separate owner scan is eligible. The matrix checks read counts, owner isolation, running Macs, stale rows, deadlines, history breaks and recovery. For pending retries it advances to one second before the deadline and then to the deadline itself.
+
 ## Regression checks
 
 Exercise a fresh login, the original profile, a switch in flight, a return to the original account, and the offline demo with fixture responses and isolated history. Check both the dashboard and status item with the native smoke test. Repository selection, onboarding and support for multiple contributor owners are separate follow-ups.

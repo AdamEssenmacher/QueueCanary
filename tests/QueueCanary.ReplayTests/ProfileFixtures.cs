@@ -3,7 +3,7 @@ using QueueCanary.App;
 using QueueCanary.Core;
 using QueueCanary.GitHub;
 
-internal static class ProfileFixtures
+internal static partial class ProfileFixtures
 {
     private static void Check(bool condition, string message)
     {
@@ -118,6 +118,9 @@ internal static class ProfileFixtures
         await DiscoveryLoginRateLimit();
         await LoginRateLimit();
         await WatchedCooldown();
+        await PausedWatchlist();
+        await SameNameAcrossOwners();
+        await TransitionMatrix();
         await DiscoverySchedule();
         await PendingClear();
         Console.WriteLine("PASS profile migration, account switching, delayed history, stable selection and empty inventory");
@@ -631,11 +634,13 @@ internal static class ProfileFixtures
     {
         public TaskCompletionSource? Gate;
         public int Clears, Writes;
+        public readonly List<HistoryBatch> Batches = [];
         public bool HasSample;
         public readonly TaskCompletionSource ClearStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly HashSet<string> Owners = [];
         public void Append(HistoryBatch batch)
         {
+            Batches.Add(batch);
             Writes++;
             Owners.UnionWith(batch.Owners.Select(o => o.Owner));
         }
@@ -656,6 +661,8 @@ internal static class ProfileFixtures
     {
         public GitHubAccount Account = Original;
         public string[] Repositories = ["e", "a", "b", "c", "d"];
+        public string[] Running = [], PublicRepositories = [];
+        public string? LimitedProject;
         public bool SwitchDuringRead, SwitchDuringDiscovery, SignedOut;
         public int Calls, Inventories, ContributorInventories, SwitchAtBudget;
         public (string Endpoint, string Outcome)? FailedRead;
@@ -700,7 +707,12 @@ internal static class ProfileFixtures
                 int reset = low ? checked((int)DateTimeOffset.UtcNow.ToUnixTimeSeconds()) + 1800 : 0;
                 return Json(new { resources = new { core = new { remaining = low ? 50 : 4000, limit = 5000, reset } } });
             }
-            if (path.StartsWith("users/")) ContributorInventories++;
+            if (path.StartsWith("users/"))
+            {
+                ContributorInventories++;
+                string owner = path.Split('/')[1];
+                return Json(PublicRepositories.Select(name => new { name, owner = new { login = owner }, @private = false }));
+            }
             if (path.StartsWith("user/repos"))
             {
                 Inventories++;
@@ -713,7 +725,8 @@ internal static class ProfileFixtures
                 if (TimeoutAfterInventory) IdentityFailure = "GitHub timed out";
                 if (LimitBatch) return Json(new[] { new { name = "limited", owner = new { login = Account.Login } } });
             }
-            if (path.Contains("/limited/actions/") || (LimitOahu && path.Contains("/oahu/actions/")))
+            if (path.Contains("/limited/actions/") || (LimitOahu && path.Contains("/oahu/actions/")) ||
+                (LimitedProject != null && path.Contains($"/{LimitedProject}/actions/")))
             {
                 if (TimeoutAfterLimit) IdentityFailure = "GitHub timed out";
                 limited = true;
@@ -732,6 +745,15 @@ internal static class ProfileFixtures
             {
                 SwitchDuringRead = false;
                 Account = Other;
+            }
+            if (Running.Any(name => path.Contains($"/{name}/actions/", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (path.Contains("/jobs?"))
+                    return Json(new { total_count = 1, jobs = new[] {
+                        new { id = 8, status = "in_progress", labels = new[] { "macos-latest" } } } });
+                if (path.Contains("status=in_progress"))
+                    return Json(new { total_count = 1, workflow_runs = new[] {
+                        new { id = 7, run_attempt = 1, run_number = 6, status = "in_progress" } } });
             }
             return Json(new { total_count = 0, workflow_runs = Array.Empty<object>() });
         }

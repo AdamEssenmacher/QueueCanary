@@ -20,13 +20,16 @@ public sealed partial class MonitorSession
     private int nextScan;
 
     public MonitorSession(ProfileStore? profiles = null, Func<string, IUsageStore>? historyFor = null,
-        bool stress = false, IGitHubApi? source = null)
+        bool stress = false, IGitHubApi? source = null, TimeProvider? timeProvider = null)
     {
         this.profiles = profiles ?? ProfileStore.InMemory();
         this.historyFor = historyFor;
+        clock = timeProvider ?? TimeProvider.System;
+        polling = new(clock);
+        health = new(new(Now, 0, 0, 0, 0, 0, 0, 0, 0));
         api = new(source ?? new GitHubCli());
-        feed = new(api, TimeProvider.System);
-        discovery = new(api, TimeProvider.System);
+        feed = new(api, clock);
+        discovery = new(api, clock);
         this.stress = stress;
         coverage = new(BuildCoverage([]));
         sample = new(Frame(0, 0, true));
@@ -65,6 +68,33 @@ public sealed partial class MonitorSession
         issues.Clear();
         nextScan = 0;
         coverage.Set(BuildCoverage([]));
+    }
+
+    private const string PendingInventory = "Waiting for repository discovery";
+
+    // A watchlist edit changes one repository's source. Only a profile reset
+    // invalidates the entire inventory. Keep any more specific scan error.
+    private void ReconcileInventory(Repository project, bool watching)
+    {
+        nextScan = 0;
+        if (project.Owner != Login && !Limits.IncludePublic) return;
+        issues.TryAdd(project.Owner, PendingInventory);
+        var previous = background.GetValueOrDefault(project.Owner, []);
+        var remaining = previous.Where(s => !s.Project.Id.Equals(project.Id, StringComparison.OrdinalIgnoreCase));
+        // Keep a known owned repository in the denominator until the next inventory.
+        // Contributor repositories must first be confirmed public by discovery.
+        if (!watching && project.Owner == Login)
+        {
+            var pending = ProjectSample.Empty(project with { Watched = false });
+            remaining = remaining.Append(pending with { Error = PendingInventory });
+        }
+        background[project.Owner] = remaining.ToArray();
+    }
+
+    private string InventoryIssue(string owner)
+    {
+        if (owner.Length == 0 || (owner != Login && !Limits.IncludePublic)) return "";
+        return issues.GetValueOrDefault(owner, background.ContainsKey(owner) ? "" : PendingInventory);
     }
 
     // Separate cancellation and scheduling let the watched feed publish mid-scan.
@@ -199,9 +229,9 @@ public sealed partial class MonitorSession
     }
 
     private Coverage BuildCoverage(ProjectSample[] sources) => new(
-        Summarize(Login, sources, Limits.Macs, Limits.Hosted, issues.GetValueOrDefault(Login, "")),
+        Summarize(Login, sources, Limits.Macs, Limits.Hosted, InventoryIssue(Login)),
         Summarize(Contributor, sources, Limits.ContributorMacs, Limits.ContributorHosted,
-            issues.GetValueOrDefault(Contributor, "")),
+            InventoryIssue(Contributor)),
         Limits.IncludePublic, scan != null, profile == null ? 0 : polling.DiscoveryUntil,
         profile == null ? -1 : polling.Budget?.Remaining ?? -1, profile == null ? 0 : polling.Budget?.Reset ?? 0);
 }
