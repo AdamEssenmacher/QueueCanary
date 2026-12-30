@@ -109,6 +109,7 @@ internal static class ProfileFixtures
             session.Jobs.Items.All(j => j.Url == ""), "Return to the offline demo");
         await session.PendingHistory;
         await BatchSwitch();
+        await BatchTimeout();
         await BudgetSwitch();
         await ActivationBackoff();
         await DiscoveryFailures();
@@ -154,6 +155,56 @@ internal static class ProfileFixtures
                 $"Discard the switched {path} batch’s cooldown before returning to the original account");
         }
         Console.WriteLine("PASS discarded watched and discovery batches cannot charge the previous account");
+    }
+
+    private static async Task BatchTimeout()
+    {
+        foreach (bool watched in new[] { false, true })
+        {
+            var api = new Api();
+            var session = new MonitorSession(source: api);
+            session.SetLive(true);
+            await Settled(session);
+            api.TimeoutAfterLimit = true;
+            api.LimitOahu = watched;
+            api.LimitBatch = !watched;
+            if (watched) session.Refresh(true);
+            else session.ScanOwners();
+            await Settled(session);
+            Check(session.Connection.Current.Issue == "GitHub timed out" &&
+                session.Sample.Current.Owner == Original.Login && !session.Connection.Current.PersonalAvailable,
+                "A timed-out recheck retains only stale data for the same profile");
+
+            api.LimitOahu = api.LimitBatch = false;
+            int calls = api.Calls;
+            int minimum = session.Sample.Current.Second + 270;
+            if (watched)
+            {
+                int until = session.Health.Current.RateLimitedUntil;
+                Check(until > minimum && session.Connection.Current.NextRetry >= until,
+                    "A watched rate limit survives the identity timeout");
+                session.Refresh(true);
+                await Settled(session);
+                Check(api.Calls == calls + 1 && session.Health.Current.RateLimitedUntil == until,
+                    "Manual refresh can only check identity while watched reads are paused");
+            }
+            else
+            {
+                int until = session.Coverage.Current.BlockedUntil;
+                Check(until > minimum && session.Health.Current.RateLimitedUntil == 0,
+                    "A discovery rate limit survives the identity timeout without pausing watched reads");
+                session.Refresh(true);
+                await Settled(session);
+                Check(session.Connection.Current.PersonalAvailable && api.Calls > calls + 1,
+                    "Watched reads recover independently");
+                int inventories = api.Inventories;
+                session.ScanOwners();
+                await Settled(session);
+                Check(api.Inventories == inventories && session.Coverage.Current.BlockedUntil == until,
+                    "Check now cannot bypass the retained discovery pause");
+            }
+        }
+        Console.WriteLine("PASS watched and discovery rate limits survive temporary identity failures");
     }
 
     private static async Task BudgetSwitch()
@@ -410,7 +461,7 @@ internal static class ProfileFixtures
         public bool SwitchDuringRead, SwitchDuringDiscovery, SignedOut;
         public int Calls, Inventories, ContributorInventories, SwitchAtBudget;
         private int budgetChecks;
-        public bool LimitBatch, LimitUserAfterBatch, LimitOahu, TimeoutAfterInventory;
+        public bool LimitBatch, LimitUserAfterBatch, LimitOahu, TimeoutAfterInventory, TimeoutAfterLimit;
         public string? SignOutAt, IdentityFailure, SwitchOnLimitedProject;
         private bool limited;
 
@@ -430,7 +481,6 @@ internal static class ProfileFixtures
                 Account = Other;
                 throw new FeedException("Rate limited");
             }
-            if (LimitOahu && path.Contains("/oahu/actions/")) throw new FeedException("Rate limited");
             if (SignedOut || (SignOutAt != null && path.StartsWith(SignOutAt)))
                 throw new FeedException("Sign in with gh auth login");
             if (path == "user" && limited && LimitUserAfterBatch) throw new FeedException("Rate limited");
@@ -455,8 +505,9 @@ internal static class ProfileFixtures
                 if (TimeoutAfterInventory) IdentityFailure = "GitHub timed out";
                 if (LimitBatch) return Json(new[] { new { name = "limited", owner = new { login = Account.Login } } });
             }
-            if (path.Contains("/limited/actions/"))
+            if (path.Contains("/limited/actions/") || (LimitOahu && path.Contains("/oahu/actions/")))
             {
+                if (TimeoutAfterLimit) IdentityFailure = "GitHub timed out";
                 limited = true;
                 throw new FeedException("Rate limited");
             }

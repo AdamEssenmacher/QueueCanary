@@ -24,7 +24,7 @@ public sealed partial class MonitorSession
         public int WatchedUntil => watchedUntil > Now ? watchedUntil : 0;
         public int DiscoveryUntil { get; private set; }
 
-        public void PauseWatched() => watchedUntil = Math.Max(watchedUntil, Now + 300);
+        public void PauseWatched(int until) => watchedUntil = Math.Max(watchedUntil, until);
         public void PauseDiscovery(int until) => DiscoveryUntil = Math.Max(DiscoveryUntil, until);
     }
 
@@ -122,6 +122,24 @@ public sealed partial class MonitorSession
         if (current != account) throw new AccountChangedException();
     }
 
+    private async Task<bool> VerifyBatch(GitHubAccount account, ProjectSample[] batch,
+        Action<int> pause, CancellationToken token)
+    {
+        bool limited = batch.Any(s => s.Error == "Rate limited");
+        int until = Now + 300;
+        try { await VerifyIdentity(account, token); }
+        catch (AccountReadException error) when (limited && error.Temporary && profile?.Account == account)
+        {
+            // Keep only the pause for the retained profile. Never publish unverified rows.
+            token.ThrowIfCancellationRequested();
+            pause(until);
+            throw;
+        }
+        // A confirmed switch, sign-out or cancellation bypasses both pause paths.
+        if (limited) pause(until);
+        return limited;
+    }
+
     public void ToggleProject(string id)
     {
         if (profile == null || !profile.Projects.Any(p => p.Id == id)) return;
@@ -176,10 +194,7 @@ public sealed partial class MonitorSession
             }
             var prior = samples;
             var result = await Task.Run(() => feed.ReadWatchedAsync(prior, token), token);
-            // A discarded batch must not charge its cooldown to the previous account.
-            // A rate limit on the identity check itself is handled by HandleFailure.
-            await VerifyIdentity(account, token);
-            if (result.Any(s => s.Error == "Rate limited")) polling.PauseWatched();
+            await VerifyBatch(account, result, polling.PauseWatched, token);
             MeasureRefresh(prior, result);
             samples = result;
             Publish(true);
@@ -204,7 +219,7 @@ public sealed partial class MonitorSession
         Stop();
         string issue = error is FeedException or AccountChangedException or AccountReadException
             ? error.Message : "Cannot load GitHub profile";
-        if (issue == "Rate limited") polling.PauseWatched();
+        if (issue == "Rate limited") polling.PauseWatched(Now + 300);
         int deadline = polling.WatchedUntil;
         if (profile != null && error is AccountReadException { Temporary: true })
         {

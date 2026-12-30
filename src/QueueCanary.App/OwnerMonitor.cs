@@ -122,11 +122,7 @@ public sealed partial class MonitorSession
                                 for (int i = 0; i < retry.Length; i++) result[retry[i]] = retried[i];
                             }
                         }
-                        // Commit the batch and its cooldown only to a verified account.
-                        // A limited identity read has its own pause in the catch below.
-                        await VerifyIdentity(account, token);
-                        bool limited = result.Any(p => p.Error == "Rate limited");
-                        if (limited) polling.PauseDiscovery(Now + 300);
+                        bool limited = await VerifyBatch(account, result, polling.PauseDiscovery, token);
                         for (int i = 0; i < indices.Length; i++) current[indices[i]] = result[i];
                         processed += result.Length;
                         Publish(false);
