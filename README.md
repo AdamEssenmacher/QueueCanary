@@ -2,9 +2,19 @@
 
 A native Mac dashboard and menu bar app for watching GitHub Actions capacity and queues, built with [OAHU](https://github.com/AdamEssenmacher/oahu/tree/macos).
 
+**Try it offline** on an Apple silicon Mac with the [build prerequisites](#try-the-mac-app). The demo includes four repositories, a live-updating job table and a menu bar popover. It uses synthetic activity and needs no GitHub login.
+
+```sh
+git clone --recurse-submodules https://github.com/AdamEssenmacher/QueueCanary.git
+cd QueueCanary
+./scripts/mac.sh run
+```
+
 **Milestone 5 · Daily-use build.** Monitor OAHU, Peerless, GoogleApisForiOSComponents and Plugin.Firebase through the existing GitHub CLI login. Background discovery checks other accessible repositories owned by AdamEssenmacher. See the [implementation plan](docs/plan.md).
 
 ## Try the Mac app
+
+The installed build opens in live mode and expects the maintainer’s GitHub account. For other accounts, use the offline demo above.
 
 Use an Apple silicon Mac with macOS 14 or later, .NET 11 SDK (see `global.json`), its macOS workload, and the corresponding Xcode selected. The first build needs NuGet access unless packages are cached. Run these commands from the repository root.
 
@@ -104,3 +114,7 @@ The default debug build is under `src/QueueCanary.macOS/bin/Debug/net11.0-macos/
 The `external/oahu` submodule pins the macos branch at a specific commit. The host is not yet packable there. [OahuMac.targets](build/OahuMac.targets) invokes the upstream generator, uses OAHU's Swift archive script for macOS and embeds the three frameworks. The script caches runtime XCFrameworks under `artifacts/` and links them into the local Swift package. To force a rebuild after editing OAHU locally, remove the generated `artifacts/runtime.version` stamp and run preparation again.
 
 When OAHU ships the Mac package and build targets, replace the source references and temporary targets with the supported packages. Keep the consumer smoke test.
+
+## Contributing
+
+See the [contribution guide](CONTRIBUTING.md) for the offline tests, native checks and written PR reviews. QueueCanary is available under the [MIT License](LICENSE).

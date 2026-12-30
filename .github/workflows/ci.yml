@@ -1,0 +1,72 @@
+name: QueueCanary CI
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: queuecanary-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  replay:
+    name: Offline replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      native: ${{ steps.changes.outputs.native }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          submodules: true
+          persist-credentials: false
+
+      # On pull_request, HEAD is the merge commit and its first parent is main.
+      # Default to running the Mac job if the comparison is unavailable.
+      - name: Check whether the app or build inputs changed
+        id: changes
+        run: |
+          native=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] &&
+             git diff --quiet HEAD^1 HEAD -- . ':(exclude)docs/**' ':(exclude)*.md' ':(exclude)LICENSE'; then
+            native=false
+          fi
+          echo "native=$native" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Run offline Actions fixtures, replay and SQLite history tests
+        run: dotnet run --configuration Release --project tests/QueueCanary.ReplayTests
+
+  macos:
+    name: macOS smoke
+    needs: replay
+    if: needs.replay.outputs.native == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Install the macOS workload and select its Xcode version
+        run: |
+          dotnet workload install macos
+          bash external/oahu/tests/ios/select-xcode.sh src/QueueCanary.macOS macos
+
+      - name: Build and exercise the offline native app
+        env:
+          CONFIGURATION: Release
+        run: ./scripts/mac.sh smoke
