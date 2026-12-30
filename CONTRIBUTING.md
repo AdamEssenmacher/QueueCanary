@@ -1,0 +1,31 @@
+# Contributing to QueueCanary
+
+QueueCanary is a native Mac demo of [OAHU](https://github.com/AdamEssenmacher/oahu). Start with the offline replay. The live profile currently uses the maintainer’s GitHub login and a fixed set of repositories.
+
+## Run the checks
+
+Clone with submodules or run `git submodule update --init --recursive`. Use the .NET SDK specified in `global.json`. Run the offline tests from the checkout root on Linux or macOS with the system SQLite library available.
+
+```sh
+dotnet run --configuration Release --project tests/QueueCanary.ReplayTests
+```
+
+On an Apple silicon Mac, follow the [Mac setup](README.md#try-the-mac-app). With a graphical session open, run the native check.
+
+```sh
+CONFIGURATION=Release ./scripts/mac.sh smoke
+```
+
+The test briefly presents real windows. It checks selection during a 100-job replay, popover and dashboard lifetimes, and reopening. To explore the app interactively, quit any running copy and run `./scripts/mac.sh run`.
+
+Both CI jobs run offline fixtures. Building downloads the SDK, packages and pinned OAHU source. Tests need no personal access token, account login or live workflow data. Never include credentials, local databases, private repository names or unredacted live screenshots in a contribution.
+
+## Open a pull request
+
+1. Branch from current `main`. For external contributors, push to a fork.
+2. Keep the change focused. Add tests that reproduce the behavior and update relevant documentation. Changes to OAHU itself belong in its own repository. Explain any submodule update.
+3. Open a PR against `main` with the behavior, risks and verification steps. Document any checks you could not run.
+4. Review the current diff and post a written review on the PR. Describe findings with file and line references, or summarize what you checked if there are no findings. Identify self-reviews and automated reviews clearly. Revisit the affected code after changes.
+5. Address findings, resolve review conversations and wait for CI before merging. A second maintainer’s approval is optional. A written review is part of the project process.
+
+The Linux replay runs for every PR. To conserve Mac runner capacity, the native job runs after Linux passes and skips documentation-only changes. A manual run of **QueueCanary CI** runs both jobs. Keep the branch up to date with `main` so checks cover the proposed merge.
