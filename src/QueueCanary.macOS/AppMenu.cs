@@ -61,8 +61,8 @@ public sealed partial class AppDelegate
 
         var view = Menu("View");
         view.AddItem(Route("All Jobs", "1", ""));
-        view.AddItem(Route("Queued", "2", "Queued"));
-        view.AddItem(Route("Running", "3", "Running"));
+        view.AddItem(Route("Queued", "2", "@status/Queued"));
+        view.AddItem(Route("Running", "3", "@status/Running"));
         var historyItem = Route("Usage History", "4", "@history");
         view.AddItem(historyItem);
         view.AddItem(NSMenuItem.SeparatorItem);

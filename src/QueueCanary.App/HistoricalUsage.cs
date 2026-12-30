@@ -12,8 +12,8 @@ public sealed record HistoryReport(HistoryFilter Filter, int AsOf, int Monitored
 
 public sealed partial class MonitorSession
 {
-    private readonly IUsageStore? storage;
-    private static readonly HistoryFilter DefaultFilter = new(Replay.Owner, true, 1);
+    private IUsageStore? storage;
+    private static readonly HistoryFilter DefaultFilter = new("", true, 1);
     private HistoryFilter filter = DefaultFilter;
     private readonly StateSource<HistoryReport> report = new(EmptyReport(DefaultFilter));
     public IOahuState<HistoryReport> Report => report;
@@ -26,24 +26,22 @@ public sealed partial class MonitorSession
     private static HistoryReport EmptyReport(HistoryFilter choice, string error = "") =>
         new(choice, 0, 0, 0, 0, 0, 0, 0, 0, default, new("", 0, 0, 0, 0), default, error);
 
-    public void BreakHistory()
-    {
-        historySession = Guid.NewGuid().ToString("N");
-        requestNumber++;
-    }
+    // A gap interrupts observations, but a pending report still belongs to this
+    // profile until ResetProfile or a newer report request supersedes it.
+    private void StartHistorySegment() => historySession = Guid.NewGuid().ToString("N");
 
     public void SelectHistory(HistoryFilter choice)
     {
-        if (!connection.Current.Live || choice.Hours is not (1 or 24 or 168) ||
-            (choice.Owner != Replay.Owner && choice.Owner != Replay.Plugin.Owner)) return;
+        if (profile == null || choice.Owner.Length == 0 || choice.Hours is not (1 or 24 or 168) ||
+            (choice.Owner != Login && choice.Owner != Contributor)) return;
         filter = choice;
         UpdateHistory();
     }
 
     public void ClearHistory()
     {
-        if (!connection.Current.Live) return;
-        BreakHistory();
+        if (storage == null) return;
+        StartHistorySegment();
         clearedAt = Now;
         UpdateHistory(clear: true);
     }
@@ -52,17 +50,17 @@ public sealed partial class MonitorSession
     {
         if (storage == null || !connection.Current.Live) return;
         var state = coverage.Current;
-        CapacitySample SampleFor(OwnerStats s, bool ready) =>
-            new(s.Owner, ready && s.Total > 0 && s.Checked == s.Total && s.Issue.Length == 0,
+        CapacitySample SampleFor(OwnerStats s) =>
+            new(s.Owner, s.Total > 0 && s.Checked == s.Total && s.Issue.Length == 0,
                 s.Macs, s.Hosted, s.MacQueued, s.Queued, s.MacLimit, s.HostedLimit);
         // Incomplete observations are stored as explicit breaks, never as idle time.
-        var personal = SampleFor(state.Personal, background.ContainsKey(Replay.Owner));
-        var contributor = SampleFor(state.Contributor, !limits.IncludePublic || background.ContainsKey(Replay.Plugin.Owner));
+        var personal = SampleFor(state.Personal);
+        var contributor = SampleFor(state.Contributor);
         WatchedSample[]? readings = watched
             ? samples.Where(s => s.Fresh).Select(s => new WatchedSample(s.Project.Owner, s.Project.Name,
                 s.Observed, s.Jobs.Where(j => j.Status != JobStatus.Queued || j.Since >= clearedAt).ToArray())).ToArray()
             : null;
-        UpdateHistory(new(now, historySession, [personal, contributor], readings));
+        UpdateHistory(new(now, historySession, Contributor.Length == 0 ? [personal] : [personal, contributor], readings));
     }
 
     private static HistoryReport BuildReport(IUsageStore store, HistoryFilter choice, int now)
@@ -86,15 +84,16 @@ public sealed partial class MonitorSession
     // change invalidates the pending screen result without discarding its write.
     private async void UpdateHistory(HistoryBatch? batch = null, bool clear = false)
     {
-        if (storage == null) return;
+        var store = storage;
+        if (store == null) return;
         var choice = filter;
         int sequence = ++requestNumber;
         int now = Now;
         var next = storageWork.ContinueWith(_ =>
         {
-            if (clear) storage.Clear();
-            if (batch != null) storage.Append(batch);
-            return BuildReport(storage, choice, now);
+            if (clear) store.Clear();
+            if (batch != null) store.Append(batch);
+            return BuildReport(store, choice, now);
         }, TaskScheduler.Default);
         storageWork = next;
         HistoryReport value;

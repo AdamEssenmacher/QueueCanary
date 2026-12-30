@@ -62,7 +62,20 @@ internal static class HistoryFixtures
             Check(alternate.Read(project.Owner, true, 0, 2000).Waits.Length == 0, "Account isolation");
             alternate.Clear();
             Check(reopened.Read(project.Owner, true, 0, 2000).Waits.Length == 2, "Clearing one account preserves another");
-            Record(HistoryAnalysis.Retention + 2000, "three");
+            Record(2000, "three", Queued(9));
+            alternate.Append(new(HistoryAnalysis.Retention + 2000, "another",
+                [new(project.Owner, true, 1, 2, 0, 0, 5, 20)], null));
+            var expired = reopened.Read(project.Owner, true, 0, 2000);
+            Check(expired.Observations.Length == 1 && expired.Observations.Single().At == 2000 &&
+                expired.Waits.Length == 0, "A write by another profile expires old usage and waits up to the boundary");
+            alternate.Append(new(HistoryAnalysis.Retention + 2001, "another", [], null));
+            using (var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path};Pooling=False"))
+            {
+                db.Open();
+                using var query = db.CreateCommand();
+                query.CommandText = "SELECT COUNT(*) FROM pending WHERE account='profile'";
+                Check((long)query.ExecuteScalar()! == 0, "Inactive pending observations expire too");
+            }
             Check(reopened.Read(project.Owner, true, 0, 2000).Observations.Length == 0, "Seven-day retention");
             reopened.Clear();
             Check(store.Read(project.Owner, true, 0, int.MaxValue).Observations.Length == 0, "Clear history");

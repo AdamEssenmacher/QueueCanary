@@ -1,8 +1,47 @@
 import SwiftUI
 import Charts
 
+// GitHub repository names may be status labels, but cannot contain "@".
+private struct ActivityScope: Equatable {
+    static let prefix = "@status/"
+    static func status(_ name: String) -> String { prefix + name }
+
+    private var watched: [String: String] = [:]
+    private var background: [String: String] = [:]
+    private(set) var otherKeys: Set<String> = []
+
+    init(_ projects: some Sequence<ProjectRow>, owner: String) {
+        for project in projects {
+            if project.watched {
+                // Discovery uses owner/repository. Watched jobs use the profile's key and casing.
+                watched["\(project.owner)/\(project.key)".lowercased()] = project.key
+            } else if !project.preset {
+                background[project.key.lowercased()] = project.key
+                if project.owner == owner { otherKeys.insert(project.key) }
+            }
+        }
+    }
+
+    // A saved destination and a live sidebar selection must agree on which routes still exist.
+    func resolve(_ scope: String) -> String {
+        if scope == "@other" { return otherKeys.isEmpty ? "" : scope }
+        if scope.isEmpty || scope.hasPrefix("@") { return scope }
+        if scope.contains("/") {
+            let key = scope.lowercased()
+            return watched[key] ?? background[key] ?? ""
+        }
+        return watched.values.contains(scope) ? scope : ""
+    }
+
+    func includes(_ scope: String?, repository: String, status name: String) -> Bool {
+        scope == nil || scope == "" || scope == repository || scope == Self.status(name)
+            || (scope == "@other" && otherKeys.contains(repository))
+    }
+}
+
 struct Dashboard: View {
     let model: Monitor
+    private let routes: ActivityScope
     @State private var scope: String? = ""
     @State private var contributor = false
     @State private var othersExpanded = false
@@ -16,8 +55,11 @@ struct Dashboard: View {
 
     init(model: Monitor) {
         self.model = model
+        let routes = ActivityScope(model.projects, owner: model.sample.owner)
+        self.routes = routes
         let target = model.destination.repository
-        let repository = ["@find", "@diagnostics", "@settings"].contains(target) ? "" : target
+        let route = model.connection.live ? routes.resolve(target) : target
+        let repository = ["@find", "@diagnostics", "@settings"].contains(route) ? "" : route
         let startHistory = model.connection.live && ProcessInfo.processInfo.arguments.contains("--history")
         _scope = State(initialValue: startHistory && repository.isEmpty ? "@history" : repository)
         _contributor = State(initialValue: model.connection.live && model.projects.contains {
@@ -34,6 +76,7 @@ struct Dashboard: View {
     private var title: String {
         if scope == "@other" { return "Other repositories" }
         guard let scope, !scope.isEmpty else { return "All jobs" }
+        if scope.hasPrefix(ActivityScope.prefix) { return String(scope.dropFirst(ActivityScope.prefix.count)) }
         return selectedProject?.name ?? scope
     }
     // Give AppKit stable row positions. The selection and inspector always
@@ -44,9 +87,8 @@ struct Dashboard: View {
     }
 
     private var rows: [JobRow] {
-        let otherKeys = Set(model.projects.filter { !$0.preset && $0.owner == sample.owner }.map(\.key))
         let filtered = model.jobs.filter { job in
-            let included = scope == nil || scope == "" || scope == job.repository || scope == job.status || (scope == "@other" && otherKeys.contains(job.repository))
+            let included = routes.includes(scope, repository: job.repository, status: job.status)
             if !query.isEmpty && ![job.name, job.workflow, job.project, job.branch, job.labels, job.result]
                 .contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return false }
             switch runner {
@@ -91,19 +133,31 @@ struct Dashboard: View {
             } else { contributor = false }
         }
         .onChange(of: live) { _, _ in contributor = false }
+        .onChange(of: routes) { _, current in
+            // The sidebar owns the selection between popover navigation events.
+            guard live, let selected = scope else { return }
+            let next = current.resolve(selected)
+            guard next != selected else { return }
+            scope = next
+            guard next == "" else { return }
+            query = ""
+            selection = nil
+            runner = "All runners"
+        }
         .onChange(of: model.destination) { _, target in
             switch target.repository {
             case "@find":
                 if scope == "@history" { scope = "" }
                 DispatchQueue.main.async { searching = true }
                 return
-            case "@settings": settings = true; return
+            case "@settings": settings = !sample.owner.isEmpty; return
             case "@diagnostics": diagnostics = true; return
             default: break
             }
             query = ""
-            scope = target.repository
-            if target.repository == "@other" || model.projects.contains(where: { $0.key == target.repository && !$0.watched }) { othersExpanded = true }
+            let next = live ? routes.resolve(target.repository) : target.repository
+            scope = next
+            if next == "@other" || model.projects.contains(where: { $0.key == next && !$0.watched }) { othersExpanded = true }
             runner = "All runners"
             selection = nil
             if ProcessInfo.processInfo.arguments.contains("--smoke"), model.sample.tick == 1 {
@@ -113,6 +167,7 @@ struct Dashboard: View {
         .onChange(of: model.sample.tick) { _, tick in
             guard ProcessInfo.processInfo.arguments.contains("--smoke") else { return }
             if tick == 1, scope == "oahu", rows.count == 12 {
+                ActivityScope.checkSelection()
                 print("PASS project route")
                 fflush(stdout)
             }
@@ -197,7 +252,7 @@ struct Dashboard: View {
 
     private var statuses: [String] {
         let additional = ["Waiting", "Pending", "Requested", "Other"].filter { status in
-            scope == status || model.jobs.contains { $0.status == status }
+            scope == ActivityScope.status(status) || model.jobs.contains { $0.status == status }
         }
         return ["Queued", "Running"] + additional + ["Completed"]
     }
@@ -213,7 +268,7 @@ struct Dashboard: View {
                     Label("All jobs", systemImage: "square.grid.2x2").badge(model.jobs.count).tag("")
                     ForEach(statuses, id: \.self) { status in
                         Label(status, systemImage: status == "Queued" ? "clock" : status == "Running" ? "play.circle" : status == "Completed" ? "checkmark.circle" : "hourglass")
-                            .badge(model.jobs.filter { $0.status == status }.count).tag(status)
+                            .badge(model.jobs.filter { $0.status == status }.count).tag(ActivityScope.status(status))
                             .help(statusMeaning(status))
                     }
                 }
@@ -221,7 +276,7 @@ struct Dashboard: View {
                     ForEach(model.projects.filter { $0.owner == sample.owner && $0.watched }) { project in
                         projectItem(project)
                     }
-                    if !live || model.projects.contains(where: { !$0.preset && $0.owner == sample.owner }) {
+                    if !live || !routes.otherKeys.isEmpty {
                         DisclosureGroup(isExpanded: $othersExpanded) {
                             if live { Label("All other jobs", systemImage: "tray").tag("@other") }
                             ForEach(model.projects.filter { !$0.watched && $0.owner == sample.owner && ($0.running + $0.queued > 0 || $0.stale) }) { project in
@@ -333,7 +388,7 @@ struct Dashboard: View {
                     VStack {
                         Label("GitHub data unavailable", systemImage: "exclamationmark.triangle")
                         Text(model.connection.issue).font(.callout).foregroundStyle(.secondary)
-                        Button("Retry", action: model.refresh).disabled(model.health.rateLimitedUntil > sample.second)
+                        Button("Retry", action: model.refresh).disabled(model.connection.refreshing)
                     }
                 } else {
                     VStack {
@@ -426,6 +481,68 @@ private struct Activity: View {
             }
             .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) }
             .frame(height: 105)
+        }
+    }
+}
+
+private extension ActivityScope {
+    static func checkSelection() {
+        let owner = "fixture-owner"
+        func project(_ key: String, _ watched: Bool, for login: String = "fixture-owner") -> ProjectRow {
+            ProjectRow(key: key, owner: login, name: key, watched: watched, running: 1, queued: 0,
+                       stale: false, observed: 1, error: "", preset: watched)
+        }
+        let a = project("a", true), b = project("b", true)
+        let watched = ActivityScope([a, b], owner: owner)
+        let running = status("Running")
+        if watched.includes("Running", repository: "Running", status: "Queued"),
+           !watched.includes("Running", repository: "Example", status: "Running"),
+           watched.includes(running, repository: "Example", status: "Running"),
+           !watched.includes(running, repository: "Running", status: "Queued") {
+            print("PASS distinct status routes")
+        }
+        let promoted = watched.resolve("fixture-owner/b")
+        if promoted == "b",
+           watched.includes(promoted, repository: "b", status: "Running"),
+           !watched.includes(promoted, repository: "a", status: "Running"),
+           watched.resolve("fixture-owner/B") == "b",
+           watched.resolve("other/b") == "",
+           ActivityScope([b], owner: owner).resolve("b") == "b",
+           ActivityScope([a], owner: owner).resolve("b") == "",
+           watched.resolve(running) == running {
+            print("PASS watchlist selection")
+        }
+
+        var disabled = b
+        disabled.watched = false
+        let before = ActivityScope([a, disabled, project("fixture-owner/b", false)], owner: owner)
+        let renamed = ActivityScope([a, disabled, project("fixture-owner/B", false)], owner: owner)
+        let mixed = ActivityScope([a, b, project("other/b", false, for: "other")], owner: owner)
+        let updated = ActivityScope([a, b, project("Other/B", false, for: "Other")], owner: owner)
+        let personal = renamed.resolve(before.resolve("fixture-owner/b"))
+        let contributor = updated.resolve(mixed.resolve("other/b"))
+        let missing = watched.resolve(contributor)
+        if personal == "fixture-owner/B",
+           renamed.includes(personal, repository: "fixture-owner/B", status: "Running"),
+           mixed != updated, contributor == "Other/B",
+           updated.includes(contributor, repository: "Other/B", status: "Running"),
+           !updated.includes(contributor, repository: "b", status: "Running"),
+           missing == "", watched.includes(missing, repository: "a", status: "Running") {
+            print("PASS background selection")
+        }
+
+        let selected = before.resolve("@other")
+        let next = watched.resolve(selected)
+        let remaining = ActivityScope([a, b, project("fixture-owner/c", false)], owner: owner)
+        let external = ActivityScope([a, b, project("other/c", false, for: "other")], owner: owner)
+        if selected == "@other", next == "", watched.resolve("@other") == "",
+           watched.includes(next, repository: "b", status: "Running"),
+           ActivityScope([a, disabled], owner: owner).resolve(selected) == "",
+           external.resolve(selected) == "",
+           remaining.resolve(selected) == "@other",
+           remaining.includes(selected, repository: "fixture-owner/c", status: "Running"),
+           !remaining.includes(selected, repository: "b", status: "Running") {
+            print("PASS other jobs selection")
         }
     }
 }

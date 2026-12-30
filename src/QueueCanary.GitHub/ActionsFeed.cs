@@ -29,13 +29,18 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
             return previous.Select(p => p with { Error = Failure(e) }).ToArray();
         }
 
+        return await ReadWatchedAsync(previous, token);
+    }
+
+    public async Task<ProjectSample[]> ReadWatchedAsync(ProjectSample[] previous, CancellationToken token)
+    {
         var results = new ProjectSample[previous.Length];
         await Parallel.ForEachAsync(Enumerable.Range(0, previous.Length),
             new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = token }, async (i, ct) =>
             {
                 var prior = previous[i];
                 try { results[i] = await Fetch(prior, ct); }
-                catch (Exception e) when (e is not OperationCanceledException)
+                catch (Exception e) when (e is not (OperationCanceledException or FeedException { SignInRequired: true }))
                 {
                     // Commit complete repositories only. An unavailable page never becomes a fresh zero.
                     results[i] = prior with { Error = Failure(e) };

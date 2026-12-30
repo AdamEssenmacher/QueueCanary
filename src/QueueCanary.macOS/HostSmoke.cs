@@ -37,6 +37,25 @@ public sealed partial class AppDelegate
         Check(((CountedState)samples).Active == count + 1, $"expected {count + 1} subscriptions");
     }
 
+    private static bool InventoryReady(Coverage coverage, int watched)
+    {
+        var owner = coverage.Personal;
+        return !coverage.Scanning && owner.Issue.Length == 0 && owner.Total > 0 && owner.Checked >= watched;
+    }
+
+    private static void CheckInventory(Coverage fixture)
+    {
+        var owner = fixture.Personal with { Checked = 4, Total = 4, Issue = "" };
+        bool Ready(OwnerStats personal, bool scanning = false) =>
+            InventoryReady(fixture with { Personal = personal, Scanning = scanning }, 4);
+
+        Check(Ready(owner), "All four repositories watched");
+        Check(Ready(owner with { Total = 5 }), "Inventory succeeded with partial background coverage");
+        Check(!Ready(owner with { Issue = "Discovery unavailable" }), "Watches alone cannot prove discovery succeeded");
+        Check(!Ready(owner, scanning: true), "Inventory still scanning");
+        Check(!Ready(owner with { Checked = 3 }), "Missing watched coverage");
+    }
+
     private async Task ExerciseLive()
     {
         try
@@ -45,18 +64,21 @@ public sealed partial class AppDelegate
             var state = session.Connection.Current;
             Check(state.Live && !state.Refreshing && state.Updated > 0 && state.Issue == "", "Live refresh " + state.Issue);
             Check(session.History.Current.Count == 0, "No simulated history");
-            Check(session.Projects.Items.Count(p => p.Watched && p.Observed > 0) == 4, "Four live repositories");
+            var watched = session.Projects.Items.Where(p => p.Watched).ToArray();
+            Check(watched.Length > 0 && watched.All(p => p.Observed > 0), "All watched repositories");
             Check(session.Jobs.Items.All(j => j.Url.StartsWith("https://github.com/")), "Live links");
             await WaitFor(() => session.Sample.Current.MacLimit == 8 && status.Button!.Title.EndsWith("/8"));
             Check(session.Sample.Current.HostedLimit == 20, "macOS override preserves hosted limit");
             Console.WriteLine("PASS native settings and status item");
             for (int i = 0; i < 1450 && session.Coverage.Current.Scanning; i++) await Task.Delay(100);
-            var owner = session.Coverage.Current.Personal;
+            var coverage = session.Coverage.Current;
+            var owner = coverage.Personal;
             Console.WriteLine($"Owner coverage {owner.Checked}/{owner.Total}, {owner.Issue}");
             foreach (var issue in session.Projects.Items.Where(p => p.Error != "").GroupBy(p => p.Error))
                 Console.WriteLine($"Incomplete coverage: {issue.Count()} {issue.Key}");
-            Check(!session.Coverage.Current.Scanning && owner.Total > 3 && owner.Checked > 3, "Owner discovery");
-            Check(session.Coverage.Current.Contributor.Total == 1, "Contributor remains partial");
+            Check(InventoryReady(coverage, watched.Count(p => p.Owner == owner.Owner)), "Owner discovery " + owner.Issue);
+            var contributor = coverage.Contributor;
+            Check(contributor.Total == watched.Count(p => p.Owner == contributor.Owner), "Contributor remains partial");
             Check(session.Projects.Items.Select(p => p.Key).Distinct().Count() == session.Projects.Items.Count, "Unique project keys");
             await Task.Delay(700);
             status.Button!.PerformClick(this);
@@ -76,11 +98,14 @@ public sealed partial class AppDelegate
             bool complete = owner.Checked == owner.Total && owner.Issue.Length == 0;
             Check(session.Report.Current.Error.Length == 0 && (session.Report.Current.Samples > 0) == complete,
                 "SQLite report " + session.Report.Current.Error);
-            session.SelectHistory(new(Replay.Plugin.Owner, false, 24));
-            await WaitFor(() => session.Report.Current.Filter.Owner == Replay.Plugin.Owner);
-            Check(session.Report.Current.Filter is { Mac: false, Hours: 24 }, "Contributor history filter");
-            Check(session.Report.Current.Error == "" && session.Report.Current.Samples > 0, "Contributor has saved samples");
-            session.SelectHistory(new(Replay.Owner, true, 168));
+            if (contributor.Owner.Length > 0)
+            {
+                session.SelectHistory(new(contributor.Owner, false, 24));
+                await WaitFor(() => session.Report.Current.Filter.Owner == contributor.Owner);
+                Check(session.Report.Current.Filter is { Mac: false, Hours: 24 }, "Contributor history filter");
+                Check(session.Report.Current.Error == "" && session.Report.Current.Samples > 0, "Contributor has saved samples");
+            }
+            session.SelectHistory(new(owner.Owner, true, 168));
             await WaitFor(() => session.Report.Current.Filter.Hours == 168);
             Check((session.Report.Current.Samples > 0) == complete, "Seven-day capacity view reflects coverage");
             session.ClearHistory();
@@ -122,6 +147,7 @@ public sealed partial class AppDelegate
         {
             await Task.Delay(250);
             CheckScreens(0);
+            CheckInventory(session.Coverage.Current);
             var app = AppKit.NSApplication.SharedApplication;
             Check(app.ActivationPolicy == AppKit.NSApplicationActivationPolicy.Regular &&
                 app.MainMenu?.Count >= 5, "Foreground app with menu bar");

@@ -22,9 +22,9 @@ public sealed class OwnerDiscovery(IGitHubApi api, TimeProvider clock)
     public async Task<Repository[]> ListAsync(string login, string owner, IEnumerable<Repository> watched,
         CancellationToken token)
     {
-        var user = await api.GetAsync("user", token);
-        if (!string.Equals(user.GetProperty("login").GetString(), login, StringComparison.OrdinalIgnoreCase))
-            throw new FeedException($"Switch gh to {login}");
+        var user = await GitHubAccount.ReadAsync(api, token);
+        if (!string.Equals(user.Login, login, StringComparison.OrdinalIgnoreCase))
+            throw new AccountChangedException();
 
         bool personal = owner == login;
         string prefix = personal ? "user/repos?affiliation=owner&visibility=all"
@@ -58,7 +58,7 @@ public sealed class OwnerDiscovery(IGitHubApi api, TimeProvider clock)
             new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = token }, async (i, ct) =>
             {
                 try { result[i] = await feed.Fetch(batch[i], ct); }
-                catch (Exception e) when (e is not OperationCanceledException)
+                catch (Exception e) when (e is not (OperationCanceledException or FeedException { SignInRequired: true }))
                 {
                     result[i] = batch[i] with { Error = e is FeedException ? e.Message : "Invalid GitHub response" };
                 }
