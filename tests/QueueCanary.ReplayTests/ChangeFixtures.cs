@@ -223,6 +223,32 @@ internal static class ChangeFixtures
         await Next("3,1", failed, passed);
         time.Now = time.Now.AddMinutes(2);
         Assert((await Next("9,3", passed, other)).Status == ChangeStatus.Passed, "A deleted run no longer decides the result");
+
+        // Approving a held run keeps its attempt number.
+        foreach (var (result, expected) in new[] { ("success", ChangeStatus.Passed), ("failure", ChangeStatus.Failed) })
+        {
+            sample = ProjectSample.Empty(Replay.Oahu);
+            var held = failed with { Conclusion = "action_required" };
+            await Next("3,1", held, passed);
+            Assert((await Next("9,3", held, passed, other)).Status == ChangeStatus.Waiting, "Held for approval");
+            time.Now = time.Now.AddMinutes(2);
+            Assert((await Next("9,3", held with { Conclusion = result }, passed, other)).Status == expected,
+                $"An approved run ends in {result}");
+        }
+
+        // More unsuccessful runs than one check rereads. Every one gets its turn.
+        sample = ProjectSample.Empty(Replay.Oahu);
+        var many = Enumerable.Range(1, 12).Select(i => failed with { Id = i, Name = $"W{i}" }).ToArray();
+        var last = passed with { Id = 20 };
+        await Next(string.Join(",", many.Select(r => r.Id).Append(20)), [.. many, last]);
+        api.Reads.Clear();
+        for (int check = 1; check <= 3; check++)
+        {
+            time.Now = time.Now.AddMinutes(2);
+            await Next("99,20", [.. many, last, other with { Id = 99 }]);
+            Assert(api.Reads.Count == 5 * check, "At most five rereads per check");
+        }
+        Assert(api.Reads.Distinct().Count() == 12, "Rereads rotate through every retained failure");
         feed = new ActionsFeed(api, TimeProvider.System);
 
         // Only the newest commit is retained, so a long-lived branch cannot grow without bound.

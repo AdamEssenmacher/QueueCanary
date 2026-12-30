@@ -10,6 +10,8 @@ public sealed record ProjectSample(Repository Project, int Observed, Job[] Jobs,
     public bool Fresh => Error.Length == 0;
     /// Every run read in this sample, including finished runs whose jobs were not loaded.
     public Workflow[] Runs { get; init; } = [];
+    /// The last retained run that was reread, so the next check continues below it.
+    public long Reread { get; init; }
     public static ProjectSample Empty(Repository project) => new(project, 0, [], [], [], "Connecting");
 }
 
@@ -117,14 +119,17 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
         // A rerun can start and finish between checks without appearing in any list. Reread a few
         // retained runs that did not pass, on the same slower schedule as the waiting searches.
         var stale = checkWaits ? seen.Where(r => !known.ContainsKey((r.Id, r.Attempt)) &&
-            r.Conclusion is not ("success" or "neutral" or "skipped")).OrderByDescending(r => r.Id).Take(5).ToArray() : [];
+            r.Conclusion is not ("success" or "neutral" or "skipped"))
+            .OrderBy(r => prior.Reread > 0 && r.Id >= prior.Reread).ThenByDescending(r => r.Id).Take(5).ToArray() : [];
         foreach (var run in stale)
         {
             Workflow? latest = null;
             try { latest = ReadRun(await api.GetAsync($"{path}/{run.Id}", token)); }
             // A deleted run no longer decides anything.
             catch (FeedException e) when (e.Message == "Access unavailable") { }
-            if (latest?.Attempt == run.Attempt) continue;
+            // Approving a held run changes its result but not its attempt.
+            if (latest != null && (latest.Attempt, latest.Status, latest.Conclusion) == (run.Attempt, run.Status, run.Conclusion))
+                continue;
             seen = seen.Where(r => r != run).ToArray();
             if (latest == null) continue;
             if (latest.Origin.PullRequest == 0)
@@ -183,7 +188,9 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
             }
         }
         return new(project, Now, jobs.Values.ToArray(), active.Values.ToArray(), waiting.ToArray(),
-            CheckedWaits: checkWaits ? Now : prior.CheckedWaits) { Runs = seen };
+            CheckedWaits: checkWaits ? Now : prior.CheckedWaits) {
+                Runs = seen, Reread = stale.Length > 0 ? stale[^1].Id : prior.Reread
+            };
     }
 
     private async Task<List<JsonElement>> Pages(string prefix, string field, CancellationToken token)
