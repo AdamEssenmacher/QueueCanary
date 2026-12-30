@@ -12,6 +12,9 @@ public sealed record Job(string Id, Repository Project, string Name, string Work
     long JobId = 0, int? StartedAt = null)
 {
     public bool Hosted => Runner is Runner.Mac or Runner.Linux or Runner.Windows;
+    public static string Key(Repository p, long run, int attempt, long job) => $"{p.Owner}/{p.Id}/{run}/{attempt}/{job}";
+    public static string Link(Repository p, long run, long job) =>
+        $"https://github.com/{p.Owner}/{p.Id}/actions/runs/{run}/job/{job}";
 }
 
 public sealed record Usage(int Hosted, int Macs, int Queued, int MacQueued)

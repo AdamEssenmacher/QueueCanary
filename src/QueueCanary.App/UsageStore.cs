@@ -6,19 +6,27 @@ namespace QueueCanary.App;
 public sealed record CapacitySample(string Owner, bool Complete, int Macs, int Hosted, int MacQueued,
     int Queued, int MacLimit, int HostedLimit);
 public sealed record WatchedSample(string Owner, string Project, int Observed, Job[] Jobs);
-public sealed record HistoryBatch(int At, string Session, CapacitySample[] Owners, WatchedSample[]? Watched);
+public sealed record HistoryBatch(int At, string Session, CapacitySample[] Owners, WatchedSample[]? Watched)
+{
+    public SavedRun[] Finished { get; init; } = [];
+    /// Runs deleted on GitHub.
+    public long[] Deleted { get; init; } = [];
+}
 public sealed record HistoryData(Observation[] Observations, ObservedWait[] Waits);
 
 public interface IUsageStore
 {
     void Append(HistoryBatch batch);
     HistoryData Read(string owner, bool mac, int from, int to);
-    void Clear();
+    void Clear(int at);
+    SavedActivity Load(int now);
+    void Mark(Alert alert);
 }
 
 /// Local SQLite, partitioned by the authenticated profile and workflow owner.
-/// Keep only aggregate counts, watched project names, numeric job IDs and timing.
-public sealed class UsageStore(string path, string account) : IUsageStore
+/// Usage keeps aggregate counts, watched project names, numeric job IDs and timing.
+/// Saved changes also keep titles, branches, commits, accounts and job names. Never logs or credentials.
+public sealed partial class UsageStore(string path, string account) : IUsageStore
 {
     static UsageStore() => SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_sqlite3());
 
@@ -32,7 +40,10 @@ public sealed class UsageStore(string path, string account) : IUsageStore
         {
             db.Open();
             using var schema = db.CreateCommand();
-            schema.CommandText = """
+            // Overwrite deleted text instead of leaving it in free pages.
+            schema.CommandText = ChangeTables + """
+
+                PRAGMA secure_delete=ON;
                 CREATE TABLE IF NOT EXISTS samples (
                   account TEXT, owner TEXT, at INTEGER, session TEXT, complete INTEGER,
                   macs INTEGER, hosted INTEGER, mac_queue INTEGER, queue INTEGER, mac_limit INTEGER, hosted_limit INTEGER,
@@ -124,12 +135,17 @@ public sealed class UsageStore(string path, string account) : IUsageStore
         }
 
         // The seven-day retention promise also covers profiles that stop polling.
-        Write("""
-            DELETE FROM samples WHERE at < $cutoff;
-            DELETE FROM waits WHERE started < $cutoff;
-            DELETE FROM pending WHERE last_seen < $cutoff;
-            """, ("cutoff", batch.At - HistoryAnalysis.Retention));
+        foreach (var run in batch.Finished) Save(Write, run);
+        foreach (long run in batch.Deleted)
+            Write("""
+                INSERT INTO rewrite_due SELECT 1 FROM saved_runs WHERE account=$account AND run=$run;
+                DELETE FROM saved_runs WHERE account=$account AND run=$run;
+                DELETE FROM saved_jobs WHERE account=$account AND run=$run;
+                """, ("run", run));
+        int cutoff = batch.At - HistoryAnalysis.Retention;
+        Write(Expiry(db, tx, cutoff), ("cutoff", cutoff));
         tx.Commit();
+        CompactIfDue(db);
     }
 
     public HistoryData Read(string owner, bool mac, int from, int to)
@@ -158,7 +174,7 @@ public sealed class UsageStore(string path, string account) : IUsageStore
         return new(observations.ToArray(), waits.ToArray());
     }
 
-    public void Clear()
+    public void Clear(int at)
     {
         using var db = Open();
         using var tx = db.BeginTransaction();
@@ -168,9 +184,15 @@ public sealed class UsageStore(string path, string account) : IUsageStore
             DELETE FROM samples WHERE account=$account;
             DELETE FROM waits WHERE account=$account;
             DELETE FROM pending WHERE account=$account;
-            """;
+            DELETE FROM saved_runs WHERE account=$account;
+            DELETE FROM saved_jobs WHERE account=$account;
+            DELETE FROM alerts WHERE account=$account;
+            INSERT OR REPLACE INTO cleared VALUES ($account,$at);
+            """ + NoteRewrite;
+        cmd.Parameters.AddWithValue("$at", at);
         cmd.Parameters.AddWithValue("$account", account);
         cmd.ExecuteNonQuery();
         tx.Commit();
+        Compact(db);
     }
 }

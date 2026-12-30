@@ -60,7 +60,7 @@ internal static class HistoryFixtures
             Check(reopened.Read(Replay.Plugin.Owner, true, 0, 2000).Observations.Length == 0, "Owner isolation");
             var alternate = new UsageStore(path, "other-profile");
             Check(alternate.Read(project.Owner, true, 0, 2000).Waits.Length == 0, "Account isolation");
-            alternate.Clear();
+            alternate.Clear(0);
             Check(reopened.Read(project.Owner, true, 0, 2000).Waits.Length == 2, "Clearing one account preserves another");
             Record(2000, "three", Queued(9));
             alternate.Append(new(HistoryAnalysis.Retention + 2000, "another",
@@ -77,7 +77,7 @@ internal static class HistoryFixtures
                 Check((long)query.ExecuteScalar()! == 0, "Inactive pending observations expire too");
             }
             Check(reopened.Read(project.Owner, true, 0, 2000).Observations.Length == 0, "Seven-day retention");
-            reopened.Clear();
+            reopened.Clear(0);
             Check(store.Read(project.Owner, true, 0, int.MaxValue).Observations.Length == 0, "Clear history");
             Console.WriteLine("PASS persisted usage, weighted saturation, gaps, wait distribution, privacy and retention");
         }

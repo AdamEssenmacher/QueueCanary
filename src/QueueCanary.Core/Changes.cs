@@ -10,8 +10,13 @@ public sealed record Workflow(long Id, int Attempt, int Number, string Name, str
 {
     public Origin Origin { get; init; } = new();
     public bool Active => Status != "completed";
+    /// Finished without success, so a rerun could still change the result.
+    public bool Unsuccessful => !Active && Conclusion is not ("success" or "neutral" or "skipped");
     /// The workflow file behind this run. Zero when unknown.
     public long WorkflowId { get; init; }
+    /// Unix seconds. Finished is zero while the run is active or when GitHub's time is unknown.
+    public int Created { get; init; }
+    public int Finished { get; init; }
 }
 
 /// Ordered by how much attention a change needs.

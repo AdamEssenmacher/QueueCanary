@@ -61,7 +61,7 @@ public sealed class GitHubCli : IGitHubApi
             _ when error.Contains("gh auth login", StringComparison.Ordinal) => FeedException.SignInMessage,
             "403" or "404" => "Access unavailable",
             _ => "GitHub unavailable"
-        });
+        }) { NotFound = status == "404" };
     }
 }
 
@@ -69,4 +69,6 @@ public sealed class FeedException(string message) : Exception(message)
 {
     internal const string SignInMessage = "Sign in with gh auth login";
     public bool SignInRequired => Message == SignInMessage;
+    /// GitHub has nothing at this address. A forbidden read is different, because the item may still exist.
+    public bool NotFound { get; init; }
 }

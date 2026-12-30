@@ -12,6 +12,12 @@ public sealed record ProjectSample(Repository Project, int Observed, Job[] Jobs,
     public Workflow[] Runs { get; init; } = [];
     /// The last retained run that was reread, so the next check continues below it.
     public long Reread { get; init; }
+    /// Runs this refresh found deleted on GitHub.
+    public long[] Deleted { get; init; } = [];
+    /// Saved runs to reread even when nothing recent mentions their change.
+    public Workflow[] Recheck { get; init; } = [];
+    /// Runs that need no further reread for a while.
+    public long[] Rechecked { get; init; } = [];
     public static ProjectSample Empty(Repository project) => new(project, 0, [], [], [], "Connecting");
 }
 
@@ -118,22 +124,33 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
 
         // A rerun can start and finish between checks without appearing in any list. Reread a few
         // retained runs that did not pass, on the same slower schedule as the waiting searches.
-        var stale = checkWaits ? seen.Where(r => !known.ContainsKey((r.Id, r.Attempt)) &&
-            r.Conclusion is not ("success" or "neutral" or "skipped"))
-            .OrderBy(r => prior.Reread > 0 && r.Id >= prior.Reread).ThenByDescending(r => r.Id).Take(5).ToArray() : [];
+        var listed = known.Values.Concat(seen).Select(r => r.Id).ToHashSet();
+        // The app spaces out rechecks of saved runs itself.
+        var stale = seen.Where(r => checkWaits && !known.ContainsKey((r.Id, r.Attempt)) && r.Unsuccessful)
+            .Concat(prior.Recheck.Where(r => !listed.Contains(r.Id)))
+            .OrderBy(r => prior.Reread > 0 && r.Id >= prior.Reread).ThenByDescending(r => r.Id).Take(5).ToArray();
+        var deleted = new List<long>();
+        var rechecked = new List<long>();
         foreach (var run in stale)
         {
             Workflow? latest = null;
             try { latest = ReadRun(await api.GetAsync($"{path}/{run.Id}", token)); }
             // A deleted run no longer decides anything.
-            catch (FeedException e) when (e.Message == "Access unavailable") { }
+            catch (FeedException e) when (e.NotFound) { }
+            // A forbidden read will not change soon, so it waits as long as a successful one.
+            catch (FeedException e) when (e.Message == "Access unavailable") { rechecked.Add(run.Id); continue; }
             // Everything else in this refresh is complete, so keep the last known result and try again later.
             catch (FeedException e) when (!e.SignInRequired && e.Message != "Rate limited") { continue; }
+            rechecked.Add(run.Id);
             // Approving a held run changes its result but not its attempt.
             if (latest != null && (latest.Attempt, latest.Status, latest.Conclusion) == (run.Attempt, run.Status, run.Conclusion))
                 continue;
             seen = seen.Where(r => r != run).ToArray();
-            if (latest == null) continue;
+            if (latest == null)
+            {
+                deleted.Add(run.Id);
+                continue;
+            }
             if (latest.Origin.PullRequest == 0)
                 latest = latest with { Origin = latest.Origin with { PullRequest = run.Origin.PullRequest } };
             seen = [.. seen, latest];
@@ -161,7 +178,7 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
             foreach (var item in items)
             {
                 long jobId = item.GetProperty("id").GetInt64();
-                string id = $"{project.Owner}/{project.Id}/{run.Id}/{run.Attempt}/{jobId}";
+                string id = Job.Key(project, run.Id, run.Attempt, jobId);
                 var status = Text(item, "status") switch
                 {
                     "in_progress" => JobStatus.Running,
@@ -186,12 +203,13 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
                     since = old.Since;
                 jobs[id] = new Job(id, project, Text(item, "name"), run.Name, run.Branch, run.Number, run.Attempt,
                     Classify(labels), string.Join(", ", labels), status, since, end, run.Id,
-                    $"{address}/job/{jobId}", Text(item, "conclusion"), Text(item, "status"), jobId, started);
+                    Job.Link(project, run.Id, jobId), Text(item, "conclusion"), Text(item, "status"), jobId, started);
             }
         }
         return new(project, Now, jobs.Values.ToArray(), active.Values.ToArray(), waiting.ToArray(),
             CheckedWaits: checkWaits ? Now : prior.CheckedWaits) {
-                Runs = seen, Reread = stale.Length > 0 ? stale[^1].Id : prior.Reread
+                Runs = seen, Reread = stale.Length > 0 ? stale[^1].Id : prior.Reread,
+                Deleted = deleted.ToArray(), Rechecked = rechecked.ToArray()
             };
     }
 
@@ -226,7 +244,8 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
     {
         Origin = new(Text(item, "event"), Text(item, "display_title"), Text(item, "head_sha"),
             Nested(item, "head_repository", "full_name"), Nested(item, "actor", "login"), PullRequest(item)),
-        WorkflowId = Id(item, "workflow_id")
+        WorkflowId = Id(item, "workflow_id"), Created = Timestamp(item, "created_at") ?? 0,
+        Finished = Text(item, "status") == "completed" ? Timestamp(item, "updated_at") ?? 0 : 0
     };
 
     private static string Nested(JsonElement item, string name, string field) =>

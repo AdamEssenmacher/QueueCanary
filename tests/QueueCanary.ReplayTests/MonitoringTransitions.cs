@@ -50,6 +50,8 @@ internal static partial class ProfileFixtures
         api.LimitedProject = "GoogleApisForiOSComponents";
         session.Refresh(true);
         await Settled(session);
+        // The refresh reread one of the contributor's repositories, which can move the oldest sample.
+        contributor = session.Coverage.Current.Contributor;
         int calls = api.Calls;
         foreach (bool watched in new[] { false, true })
         {

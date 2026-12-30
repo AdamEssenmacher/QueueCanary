@@ -79,6 +79,7 @@ public sealed partial class MonitorSession
         samples = [];
         identityIssue = "";
         clearedAt = 0;
+        ForgetAll();
         StartHistorySegment();
         requestNumber++;
         filter = DefaultFilter;
@@ -117,6 +118,7 @@ public sealed partial class MonitorSession
         filter = new(account.Login, true, 1);
         report.Set(EmptyReport(filter));
         RebuildWatchlist(next);
+        Recall();
         Publish(false);
         UpdateHistory();
     }
@@ -213,12 +215,13 @@ public sealed partial class MonitorSession
                 Publish(false);
                 return;
             }
-            var prior = samples;
+            var prior = samples.Select(WithRechecks).ToArray();
             var result = await Task.Run(() => feed.ReadWatchedAsync(prior, token), token);
             bool limited = result.Any(s => s.Error == "Rate limited");
             await VerifyIdentity(account, token, limited ? polling.PauseWatched : null);
             MeasureRefresh(prior, result);
             samples = result;
+            Remember();
             Publish(true);
             Record(true, Now);
             if (Now >= nextScan && samples.Any(s => s.Fresh)) ScanOwners();
@@ -282,7 +285,9 @@ public sealed partial class MonitorSession
         var all = samples.Concat(others).ToArray();
         var context = BuildCoverage(all);
         var usage = context.Personal;
-        var rows = all.SelectMany(s => s.Jobs).OrderBy(j => j.Status)
+        // Remembered jobs have all finished, so counts above and below stay live.
+        var shown = samples.Select(WithMemory).Concat(others).ToArray();
+        var rows = shown.SelectMany(s => s.Jobs).OrderBy(j => j.Status)
             .ThenBy(j => j.Status == JobStatus.Completed ? -j.End : j.Since).ToArray();
         var errors = samples.Where(s => !s.Fresh).ToArray();
         var issue = !finished ? connection.Current.Issue : errors.Length == 0 ? "" :
@@ -299,7 +304,7 @@ public sealed partial class MonitorSession
         int updated = samples.Where(s => s.Fresh).Select(s => s.Observed).DefaultIfEmpty().Min();
 
         var byProject = all.ToDictionary(s => s.Project);
-        var grouped = all.SelectMany(s => Change.Group(s.Project, s.Runs, s.Jobs, Login)).ToArray();
+        var grouped = shown.SelectMany(s => Change.Group(s.Project, s.Runs, s.Jobs, Login)).ToArray();
         var links = Link(grouped);
         jobs.Reconcile(rows.Select(j => ToRow(j, links.GetValueOrDefault((j.Project, j.RunId)), byProject[j.Project])));
         changes.Reconcile(grouped.OrderBy(c => c.Status).Select(c =>

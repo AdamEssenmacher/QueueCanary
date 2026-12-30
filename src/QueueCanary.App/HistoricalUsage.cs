@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using AdamE.Oahu;
 using QueueCanary.Core;
 
@@ -22,6 +23,22 @@ public sealed partial class MonitorSession
     private int clearedAt;
     private Task storageWork = Task.CompletedTask;
     public Task PendingHistory => storageWork;
+    // Clears the disk refused, by history partition. They outlast an account switch
+    // and run before anything else touches that partition.
+    private readonly ConcurrentDictionary<string, int> failedClears = [];
+    private string HistoryKey => profile?.HistoryKey ?? "";
+
+    private void RetryClear(IUsageStore store, string key)
+    {
+        if (failedClears.TryGetValue(key, out int at)) Clear(store, key, at);
+    }
+
+    private void Clear(IUsageStore store, string key, int at)
+    {
+        failedClears[key] = at;
+        store.Clear(at);
+        failedClears.TryRemove(key, out _);
+    }
 
     private static HistoryReport EmptyReport(HistoryFilter choice, string error = "") =>
         new(choice, 0, 0, 0, 0, 0, 0, 0, 0, default, new("", 0, 0, 0, 0), default, error);
@@ -43,7 +60,11 @@ public sealed partial class MonitorSession
         if (storage == null) return;
         StartHistorySegment();
         clearedAt = Now;
+        ForgetAll();
+        // Nothing older remains to load. Runs that finished before now stay out of the new history.
+        recalled = true;
         UpdateHistory(clear: true);
+        Publish(false);
     }
 
     private void Record(bool watched, int now)
@@ -60,7 +81,8 @@ public sealed partial class MonitorSession
             ? samples.Where(s => s.Fresh).Select(s => new WatchedSample(s.Project.Owner, s.Project.Name,
                 s.Observed, s.Jobs.Where(j => j.Status != JobStatus.Queued || j.Since >= clearedAt).ToArray())).ToArray()
             : null;
-        UpdateHistory(new(now, historySession, Contributor.Length == 0 ? [personal] : [personal, contributor], readings));
+        UpdateHistory(new(now, historySession, Contributor.Length == 0 ? [personal] : [personal, contributor], readings)
+            { Finished = TakeUnsaved(), Deleted = deleted.ToArray() });
     }
 
     private static HistoryReport BuildReport(IUsageStore store, HistoryFilter choice, int now)
@@ -88,10 +110,12 @@ public sealed partial class MonitorSession
         if (store == null) return;
         var choice = filter;
         int sequence = ++requestNumber;
-        int now = Now;
+        int now = Now, version = memoryVersion, cleared = clearedAt;
+        string key = HistoryKey;
         var next = storageWork.ContinueWith(_ =>
         {
-            if (clear) store.Clear();
+            if (clear) Clear(store, key, cleared);
+            else RetryClear(store, key);
             if (batch != null) store.Append(batch);
             return BuildReport(store, choice, now);
         }, TaskScheduler.Default);
@@ -100,7 +124,8 @@ public sealed partial class MonitorSession
         try { value = await next; }
         catch (Exception)
         {
-            value = EmptyReport(choice, clear ? "Could not clear history." : "Local history unavailable. Check storage access.");
+            PutBack(batch, version);
+            value = EmptyReport(choice, failedClears.ContainsKey(key) ? "Could not clear history. QueueCanary will keep trying." : "Local history unavailable. Check storage access.");
         }
         if (sequence == requestNumber && connection.Current.Live) report.Set(value);
     }

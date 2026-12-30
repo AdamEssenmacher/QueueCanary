@@ -126,6 +126,8 @@ internal static partial class ProfileFixtures
         await LoginRecovery();
         await DiscoverySchedule();
         await PendingClear();
+        SavedStore();
+        await SavedSessions();
         Console.WriteLine("PASS profile migration, account switching, delayed history, stable selection and empty inventory");
     }
 
@@ -183,7 +185,10 @@ internal static partial class ProfileFixtures
             ("gh: API rate limit exceeded (HTTP 403)", "Rate limited"),
             ("gh: Too Many Requests (HTTP 429)", "Rate limited")
         })
+        {
             Check(GitHubCli.ClassifyError(error).Message == expected, $"Expected {expected} for {error}");
+            Check(GitHubCli.ClassifyError(error).NotFound == error.Contains("(HTTP 404)"), $"Only a missing page counts as deleted, not {error}");
+        }
         Console.WriteLine("PASS CLI status markers, login prompts and transport failures in both polling paths");
     }
 
@@ -695,7 +700,9 @@ internal static partial class ProfileFixtures
             Writes++;
             Owners.UnionWith(batch.Owners.Select(o => o.Owner));
         }
-        public void Clear()
+        public SavedActivity Load(int now) => SavedActivity.Empty;
+        public void Mark(Alert alert) { }
+        public void Clear(int at)
         {
             Clears++;
             HasSample = false;
