@@ -64,17 +64,22 @@ public sealed partial class MonitorSession
         BreakHistory();
     }
 
+    private void MarkStale(string issue)
+    {
+        samples = samples.Select(s => s with { Error = issue }).ToArray();
+        foreach (var key in background.Keys.ToArray())
+            background[key] = background[key].Select(s => s with { Error = issue }).ToArray();
+        nextScan = 0;
+        health.Set(health.Current with { Gaps = health.Current.Gaps + 1 });
+    }
+
     public void Resume()
     {
         suspended = false;
         if (!connection.Current.Live) return;
         // Keep the last view and its selection, but never bridge the sleep interval.
-        samples = samples.Select(s => s with { Error = "Reconnecting" }).ToArray();
-        foreach (var key in background.Keys.ToArray())
-            background[key] = background[key].Select(s => s with { Error = "Reconnecting" }).ToArray();
-        nextScan = 0;
+        MarkStale("Reconnecting");
         connection.Set(connection.Current with { Issue = "Reconnecting", Refreshing = false, NextRetry = rateLimitedUntil });
-        health.Set(health.Current with { Gaps = health.Current.Gaps + 1 });
         Publish(false);
         Refresh(true);
     }

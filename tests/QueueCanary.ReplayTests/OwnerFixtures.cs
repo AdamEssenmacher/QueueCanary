@@ -50,7 +50,7 @@ internal static class OwnerFixtures
             static Task<JsonElement> Json(object item) => Task.FromResult(JsonSerializer.SerializeToElement(item));
             static object Repo(string owner, string name, bool restricted = false) =>
                 new { owner = new { login = owner }, name, @private = restricted };
-            if (path == "user") return Json(new { login = Replay.Owner });
+            if (path == "user") return Json(new { id = 8496021, login = Replay.Owner });
             if (path == "rate_limit") return Json(new { resources = new { core = new { remaining = 99, limit = 5000, reset = 100 } } });
             if (path.StartsWith("user/repos?"))
             {

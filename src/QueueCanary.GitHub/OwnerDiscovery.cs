@@ -22,8 +22,8 @@ public sealed class OwnerDiscovery(IGitHubApi api, TimeProvider clock)
     public async Task<Repository[]> ListAsync(string login, string owner, IEnumerable<Repository> watched,
         CancellationToken token)
     {
-        var user = await api.GetAsync("user", token);
-        if (!string.Equals(user.GetProperty("login").GetString(), login, StringComparison.OrdinalIgnoreCase))
+        var user = await GitHubAccount.ReadAsync(api, token);
+        if (!string.Equals(user.Login, login, StringComparison.OrdinalIgnoreCase))
             throw new AccountChangedException();
 
         bool personal = owner == login;

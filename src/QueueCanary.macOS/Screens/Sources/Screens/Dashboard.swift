@@ -1,6 +1,16 @@
 import SwiftUI
 import Charts
 
+// GitHub repository names may be status labels, but cannot contain "@".
+private enum ActivityScope {
+    static let prefix = "@status/"
+    static func status(_ name: String) -> String { prefix + name }
+
+    static func includes(_ scope: String?, repository: String, status name: String) -> Bool {
+        scope == nil || scope == "" || scope == repository || scope == status(name)
+    }
+}
+
 struct Dashboard: View {
     let model: Monitor
     @State private var scope: String? = ""
@@ -34,6 +44,7 @@ struct Dashboard: View {
     private var title: String {
         if scope == "@other" { return "Other repositories" }
         guard let scope, !scope.isEmpty else { return "All jobs" }
+        if scope.hasPrefix(ActivityScope.prefix) { return String(scope.dropFirst(ActivityScope.prefix.count)) }
         return selectedProject?.name ?? scope
     }
     // Give AppKit stable row positions. The selection and inspector always
@@ -46,7 +57,8 @@ struct Dashboard: View {
     private var rows: [JobRow] {
         let otherKeys = Set(model.projects.filter { !$0.preset && $0.owner == sample.owner }.map(\.key))
         let filtered = model.jobs.filter { job in
-            let included = scope == nil || scope == "" || scope == job.repository || scope == job.status || (scope == "@other" && otherKeys.contains(job.repository))
+            let included = ActivityScope.includes(scope, repository: job.repository, status: job.status)
+                || (scope == "@other" && otherKeys.contains(job.repository))
             if !query.isEmpty && ![job.name, job.workflow, job.project, job.branch, job.labels, job.result]
                 .contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return false }
             switch runner {
@@ -113,6 +125,13 @@ struct Dashboard: View {
         .onChange(of: model.sample.tick) { _, tick in
             guard ProcessInfo.processInfo.arguments.contains("--smoke") else { return }
             if tick == 1, scope == "oahu", rows.count == 12 {
+                let running = ActivityScope.status("Running")
+                if ActivityScope.includes("Running", repository: "Running", status: "Queued"),
+                   !ActivityScope.includes("Running", repository: "Example", status: "Running"),
+                   ActivityScope.includes(running, repository: "Example", status: "Running"),
+                   !ActivityScope.includes(running, repository: "Running", status: "Queued") {
+                    print("PASS distinct status routes")
+                }
                 print("PASS project route")
                 fflush(stdout)
             }
@@ -197,7 +216,7 @@ struct Dashboard: View {
 
     private var statuses: [String] {
         let additional = ["Waiting", "Pending", "Requested", "Other"].filter { status in
-            scope == status || model.jobs.contains { $0.status == status }
+            scope == ActivityScope.status(status) || model.jobs.contains { $0.status == status }
         }
         return ["Queued", "Running"] + additional + ["Completed"]
     }
@@ -213,7 +232,7 @@ struct Dashboard: View {
                     Label("All jobs", systemImage: "square.grid.2x2").badge(model.jobs.count).tag("")
                     ForEach(statuses, id: \.self) { status in
                         Label(status, systemImage: status == "Queued" ? "clock" : status == "Running" ? "play.circle" : status == "Completed" ? "checkmark.circle" : "hourglass")
-                            .badge(model.jobs.filter { $0.status == status }.count).tag(status)
+                            .badge(model.jobs.filter { $0.status == status }.count).tag(ActivityScope.status(status))
                             .help(statusMeaning(status))
                     }
                 }

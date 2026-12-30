@@ -17,6 +17,7 @@ public sealed partial class MonitorSession
     private readonly Dictionary<string, string> issues = [];
     private readonly Dictionary<string, ProjectSample[]> background = [];
     private CancellationTokenSource? scan;
+    private long budgetAccount;
     private ApiBudget? budget;
     private int nextScan;
     private int retryScan;
@@ -124,15 +125,15 @@ public sealed partial class MonitorSession
                                 for (int i = 0; i < retry.Length; i++) result[retry[i]] = retried[i];
                             }
                         }
+                        // The identity check may itself be rate limited. Preserve the
+                        // pause even when the batch cannot be committed.
+                        bool limited = result.Any(p => p.Error == "Rate limited");
+                        if (limited) retryScan = Now + 300;
                         await VerifyIdentity(account, token);
                         for (int i = 0; i < indices.Length; i++) current[indices[i]] = result[i];
                         processed += result.Length;
                         Publish(false);
-                        if (result.Any(p => p.Error == "Rate limited"))
-                        {
-                            retryScan = Now + 300;
-                            throw new FeedException("Rate limited");
-                        }
+                        if (limited) throw new FeedException("Rate limited");
                     }
                 }
                 catch (AccountChangedException)
@@ -141,9 +142,17 @@ public sealed partial class MonitorSession
                     SetLive(true);
                     return;
                 }
+                catch (AccountReadException error)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (error.Message == "Rate limited") retryScan = Now + 300;
+                    HandleFailure(error);
+                    return;
+                }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
                     token.ThrowIfCancellationRequested();
+                    if (e is FeedException { Message: "Rate limited" }) retryScan = Now + 300;
                     issues[owner] = e is FeedException ? e.Message : "Discovery unavailable";
                     if (background.TryGetValue(owner, out var previous))
                         background[owner] = previous.Select(s => s with { Error = issues[owner] }).ToArray();
@@ -198,5 +207,6 @@ public sealed partial class MonitorSession
         Summarize(Login, sources, Limits.Macs, Limits.Hosted, issues.GetValueOrDefault(Login, "")),
         Summarize(Contributor, sources, Limits.ContributorMacs, Limits.ContributorHosted,
             issues.GetValueOrDefault(Contributor, "")),
-        Limits.IncludePublic, scan != null, retryScan, budget?.Remaining ?? -1, budget?.Reset ?? 0);
+        Limits.IncludePublic, scan != null, profile == null ? 0 : retryScan,
+        profile == null ? -1 : budget?.Remaining ?? -1, profile == null ? 0 : budget?.Reset ?? 0);
 }

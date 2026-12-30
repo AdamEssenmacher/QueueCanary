@@ -54,8 +54,6 @@ public sealed partial class MonitorSession
         profile = null;
         storage = null;
         samples = [];
-        budget = null;
-        retryScan = 0;
         clearedAt = 0;
         BreakHistory();
         filter = DefaultFilter;
@@ -69,6 +67,12 @@ public sealed partial class MonitorSession
         ResetProfile();
         connection.Set(new(true, true, 0, "", false, 0, default));
         Publish(false);
+        if (budgetAccount != account.Id)
+        {
+            budgetAccount = account.Id;
+            budget = null;
+            retryScan = 0;
+        }
         var next = profiles.Load(account);
         if (next == null)
         {
@@ -135,20 +139,32 @@ public sealed partial class MonitorSession
         catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
         catch (Exception error)
         {
-            if (request != operation) return;
-            ResetProfile();
-            string issue = error is FeedException or AccountChangedException ? error.Message : "Cannot load GitHub profile";
-            lastAttempt = Now;
-            failures = Math.Min(failures + 1, 5);
-            rateLimitedUntil = issue == "Rate limited" ? Now + 300 : 0;
-            connection.Set(new(true, false, 0, issue, false, Math.Max(Now + (15 << failures), rateLimitedUntil), default));
-            Publish(false);
+            if (request == operation) HandleFailure(error);
         }
         finally
         {
             if (request == operation) request = null;
             operation.Dispose();
         }
+    }
+
+    private void HandleFailure(Exception error)
+    {
+        // Invalidate both readers before either can publish or record an unverified batch.
+        Stop();
+        string issue = error is FeedException or AccountChangedException or AccountReadException
+            ? error.Message : "Cannot load GitHub profile";
+        if (profile != null && error is AccountReadException { Temporary: true })
+        {
+            BreakHistory();
+            MarkStale(issue);
+        }
+        else ResetProfile();
+        lastAttempt = Now;
+        failures = Math.Min(failures + 1, 5);
+        rateLimitedUntil = issue == "Rate limited" ? Now + 300 : 0;
+        connection.Set(new(true, false, 0, issue, false, Math.Max(Now + (15 << failures), rateLimitedUntil), default));
+        Publish(false);
     }
 
     private void LivePulse(bool visible)

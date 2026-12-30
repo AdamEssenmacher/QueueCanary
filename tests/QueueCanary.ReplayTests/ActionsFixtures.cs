@@ -61,6 +61,20 @@ internal static class ActionsFixtures
         Assert(profiles.Load(account)!.Watched.SequenceEqual([Replay.Oahu.Id]), "Watchlist saved");
         session.ToggleProject(Replay.Oahu.Id);
         Assert(session.Projects.Items.Count(p => p.Watched) == 1, "Keep last repository");
+        session.Navigate(Replay.Oahu.Id);
+        var selected = session.Destination.Current;
+        session.Suspend();
+        api.TimeoutUser = true;
+        session.Resume();
+        await Settled();
+        Assert(session.Connection.Current.Issue == "GitHub timed out" && session.Jobs.Items.Count == 101 &&
+            session.Jobs.Items.All(j => j.Frozen > 0) && !session.Connection.Current.PersonalAvailable &&
+            session.Destination.Current == selected, "Temporary user lookup failure on wake preserves stale selection");
+        api.TimeoutUser = false;
+        session.Refresh(true);
+        await Settled();
+        Assert(session.Connection.Current.Issue == "" && session.Jobs.Items.All(j => j.Frozen == 0),
+            "A successful identity check and refresh thaw the snapshot");
         var h = session.Health.Current;
         var tick = session.Sample.Current.Tick;
         session.Pulse(false);
@@ -93,7 +107,7 @@ internal static class ActionsFixtures
 
     private sealed class FixtureApi : IGitHubApi
     {
-        public bool Finished, Truncate, WrongAccount;
+        public bool Finished, Truncate, WrongAccount, TimeoutUser;
 
         public Task<JsonElement> GetAsync(string path, CancellationToken cancellation)
         {
@@ -103,6 +117,7 @@ internal static class ActionsFixtures
             if (path == "rate_limit")
                 return Json(new { resources = new { core = new { remaining = 4000, limit = 5000, reset = 0 } } });
             if (path.StartsWith("user/repos")) return Json(Array.Empty<int>());
+            if (path == "user" && TimeoutUser) throw new FeedException("GitHub timed out");
             if (path == "user") return Json(new { id = WrongAccount ? 42 : 8496021, login = WrongAccount ? "another" : Replay.Owner });
             if (path.Contains("/jobs?"))
             {
