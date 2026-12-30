@@ -66,14 +66,14 @@ public sealed partial class UsageStore(string path, string account) : IUsageStor
     {
         using var db = Open();
         using var tx = db.BeginTransaction();
-        bool Write(string sql, params (string Key, object Value)[] parameters)
+        void Write(string sql, params (string Key, object Value)[] parameters)
         {
             using var cmd = db.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = sql;
             cmd.Parameters.AddWithValue("$account", account);
             foreach (var (name, value) in parameters) cmd.Parameters.AddWithValue("$" + name, value);
-            return cmd.ExecuteNonQuery() > 0;
+            cmd.ExecuteNonQuery();
         }
 
         foreach (var owner in batch.Owners)
@@ -136,17 +136,16 @@ public sealed partial class UsageStore(string path, string account) : IUsageStor
 
         // The seven-day retention promise also covers profiles that stop polling.
         foreach (var run in batch.Finished) Save(Write, run);
-        bool erased = false;
         foreach (long run in batch.Deleted)
-            erased |= Write("""
+            Write("""
+                INSERT INTO rewrite_due SELECT 1 FROM saved_runs WHERE account=$account AND run=$run;
                 DELETE FROM saved_runs WHERE account=$account AND run=$run;
                 DELETE FROM saved_jobs WHERE account=$account AND run=$run;
                 """, ("run", run));
         int cutoff = batch.At - HistoryAnalysis.Retention;
-        bool text = SavedExpired(db, tx, cutoff);
-        Write(text ? ExpireAll + ExpireSaved : ExpireAll, ("cutoff", cutoff));
+        Write(Expiry(db, tx, cutoff), ("cutoff", cutoff));
         tx.Commit();
-        if (text || erased) Compact(db);
+        CompactIfDue(db);
     }
 
     public HistoryData Read(string owner, bool mac, int from, int to)
@@ -189,7 +188,7 @@ public sealed partial class UsageStore(string path, string account) : IUsageStor
             DELETE FROM saved_jobs WHERE account=$account;
             DELETE FROM alerts WHERE account=$account;
             INSERT OR REPLACE INTO cleared VALUES ($account,$at);
-            """;
+            """ + NoteRewrite;
         cmd.Parameters.AddWithValue("$at", at);
         cmd.Parameters.AddWithValue("$account", account);
         cmd.ExecuteNonQuery();

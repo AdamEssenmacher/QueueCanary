@@ -10,6 +10,8 @@ public sealed partial class MonitorSession
     private const int ShownSeconds = 86400;
     private const int RecheckSeconds = 600;
     private readonly Dictionary<long, SavedRun> memory = [];
+    // Work that finished before the saved runs loaded.
+    private readonly Dictionary<long, SavedRun> early = [];
     private readonly Dictionary<(AlertKind, long, int), Alert> alerts = [];
     // Runs to include in the next write. A failed write puts them back.
     private readonly HashSet<long> unsaved = [];
@@ -23,6 +25,7 @@ public sealed partial class MonitorSession
     {
         memoryVersion++;
         memory.Clear();
+        early.Clear();
         alerts.Clear();
         unsaved.Clear();
         deleted.Clear();
@@ -64,6 +67,8 @@ public sealed partial class MonitorSession
         clearedAt = Math.Max(clearedAt, saved.ClearedAt);
         recalling = false;
         recalled = true;
+        foreach (var run in early.Values) Keep(run);
+        early.Clear();
         Remember();
         Publish(false);
     }
@@ -74,33 +79,48 @@ public sealed partial class MonitorSession
         {
             deleted.Add(id);
             memory.Remove(id);
+            early.Remove(id);
         }
         foreach (long id in samples.Where(s => s.Fresh && s.Observed > 0).SelectMany(s => s.Rechecked)) rechecked[id] = Now;
+        // A run can leave the sample before a slow load finishes, so collect it now and save it later.
+        foreach (var run in samples.Where(s => s.Fresh).SelectMany(FinishedIn))
+            if (recalled) Keep(run);
+            else Merge(early, run);
         if (!recalled) { Recall(); return; }
         int oldest = Now - HistoryAnalysis.Retention;
         foreach (long id in memory.Where(m => m.Value.Run.Finished < oldest).Select(m => m.Key).ToArray()) memory.Remove(id);
         foreach (var key in alerts.Where(a => a.Value.At < oldest).Select(a => a.Key).ToArray()) alerts.Remove(key);
-        foreach (var source in samples.Where(s => s.Fresh))
-        {
-            var jobs = source.Jobs.Where(j => j.Status == JobStatus.Completed && j.JobId > 0).ToLookup(j => (j.RunId, j.Attempt));
-            foreach (var run in source.Runs.Where(r => !r.Active && r.Finished >= oldest && r.Finished > clearedAt))
-            {
-                var old = memory.GetValueOrDefault(run.Id);
-                if (old?.Run.Attempt > run.Attempt) continue;
-                var loaded = jobs[(run.Id, run.Attempt)].OrderBy(j => j.JobId).ToArray();
-                if (loaded.Length == 0 && old?.Run.Attempt == run.Attempt) loaded = old.Jobs;
-                var latest = Numbered(run);
-                if (old != null && old.Run == latest && old.Jobs.SequenceEqual(loaded)) continue;
-                memory[run.Id] = new(source.Project, latest, loaded);
-                unsaved.Add(run.Id);
-            }
-        }
+    }
+
+    private static IEnumerable<SavedRun> FinishedIn(ProjectSample source)
+    {
+        var jobs = source.Jobs.Where(j => j.Status == JobStatus.Completed && j.JobId > 0).ToLookup(j => (j.RunId, j.Attempt));
+        return source.Runs.Where(r => !r.Active && r.Finished > 0).Select(r =>
+            new SavedRun(source.Project, r, jobs[(r.Id, r.Attempt)].OrderBy(j => j.JobId).ToArray()));
+    }
+
+    private void Keep(SavedRun run)
+    {
+        if (run.Run.Finished < Now - HistoryAnalysis.Retention || run.Run.Finished <= clearedAt) return;
+        if (Merge(memory, run)) unsaved.Add(run.Run.Id);
+    }
+
+    /// Add what a fresh read knows without losing what an earlier one knew. False if nothing changed.
+    private static bool Merge(Dictionary<long, SavedRun> known, SavedRun fresh)
+    {
+        var old = known.GetValueOrDefault(fresh.Run.Id);
+        if (old?.Run.Attempt > fresh.Run.Attempt) return false;
+        if (fresh.Jobs.Length == 0 && old?.Run.Attempt == fresh.Run.Attempt) fresh = fresh with { Jobs = old.Jobs };
+        fresh = fresh with { Run = Numbered(fresh.Run, old) };
+        if (old != null && old.Run == fresh.Run && old.Jobs.SequenceEqual(fresh.Jobs)) return false;
+        known[fresh.Run.Id] = fresh;
+        return true;
     }
 
     // GitHub drops the number once a pull request closes. Keep the one already known.
-    private Workflow Numbered(Workflow run) =>
-        run.Origin.PullRequest == 0 && memory.TryGetValue(run.Id, out var old) && old.Run.Origin.PullRequest > 0
-            ? run with { Origin = run.Origin with { PullRequest = old.Run.Origin.PullRequest } } : run;
+    private static Workflow Numbered(Workflow run, SavedRun? old) =>
+        run.Origin.PullRequest == 0 && old?.Run.Origin.PullRequest is > 0 and int number
+            ? run with { Origin = run.Origin with { PullRequest = number } } : run;
 
     private SavedRun[] TakeUnsaved()
     {
@@ -131,7 +151,7 @@ public sealed partial class MonitorSession
         var loaded = source.Jobs.Select(j => j.RunId).ToHashSet();
         var known = Shown(source.Project).ToArray();
         return source with {
-            Runs = [.. source.Runs.Select(Numbered), .. known.Where(m => !live.ContainsKey(m.Run.Id)).Select(m => m.Run)],
+            Runs = [.. source.Runs.Select(r => Numbered(r, memory.GetValueOrDefault(r.Id))), .. known.Where(m => !live.ContainsKey(m.Run.Id)).Select(m => m.Run)],
             Jobs = [.. source.Jobs, .. known.Where(m => !loaded.Contains(m.Run.Id) &&
                     (!live.TryGetValue(m.Run.Id, out int attempt) || attempt == m.Run.Attempt))
                 .SelectMany(m => m.Jobs).Select(j => j with { Project = source.Project })]

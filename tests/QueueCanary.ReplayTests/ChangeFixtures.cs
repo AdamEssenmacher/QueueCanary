@@ -331,7 +331,7 @@ internal static class ChangeFixtures
             {
                 Reads.Add(id);
                 if (RereadError.Length > 0) throw new FeedException(RereadError);
-                return Json(Run(Runs.SingleOrDefault(r => r.Id == id) ?? throw new FeedException("Access unavailable")));
+                return Json(Run(Runs.SingleOrDefault(r => r.Id == id) ?? throw new FeedException("Access unavailable") { NotFound = true }));
             }
             var run = Runs.Single(r => path.Contains($"/runs/{r.Id}/"));
             return path.Contains("/jobs?")

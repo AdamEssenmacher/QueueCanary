@@ -30,6 +30,7 @@ public sealed partial class UsageStore
           account TEXT, kind TEXT, id INTEGER, attempt INTEGER, at INTEGER, seen INTEGER, notified INTEGER,
           PRIMARY KEY(account, kind, id, attempt));
         CREATE TABLE IF NOT EXISTS cleared (account TEXT PRIMARY KEY, at INTEGER);
+        CREATE TABLE IF NOT EXISTS rewrite_due (due INTEGER);
         """;
 
     private const string ExpireAll = """
@@ -46,24 +47,36 @@ public sealed partial class UsageStore
         DELETE FROM saved_jobs WHERE run_finished < $cutoff + 3600;
         """;
 
-    private static bool SavedExpired(SqliteConnection db, SqliteTransaction? tx, int cutoff)
+    private const string NoteRewrite = "INSERT INTO rewrite_due SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM rewrite_due);";
+
+    private static bool Exists(SqliteConnection db, SqliteTransaction? tx, string query, int cutoff = 0)
     {
         using var cmd = db.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM saved_runs WHERE finished < $cutoff)";
+        cmd.CommandText = $"SELECT EXISTS({query})";
         cmd.Parameters.AddWithValue("$cutoff", cutoff);
         return (long)cmd.ExecuteScalar()! != 0;
     }
+
+    private static string Expiry(SqliteConnection db, SqliteTransaction tx, int cutoff) =>
+        Exists(db, tx, "SELECT 1 FROM saved_runs WHERE finished < $cutoff", cutoff) ? ExpireAll + ExpireSaved + NoteRewrite : ExpireAll;
 
     // secure_delete can miss copies that SQLite leaves when it moves records between pages.
     private static void Compact(SqliteConnection db)
     {
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "PRAGMA temp_store=MEMORY; VACUUM;";
+        cmd.CommandText = "PRAGMA temp_store=MEMORY; VACUUM; DELETE FROM rewrite_due;";
         cmd.ExecuteNonQuery();
     }
 
-    private delegate bool Writer(string sql, params (string Key, object Value)[] parameters);
+    // The records are already gone, so a full or busy disk only postpones this to the next use.
+    private static void CompactIfDue(SqliteConnection db)
+    {
+        try { if (Exists(db, null, "SELECT 1 FROM rewrite_due")) Compact(db); }
+        catch (SqliteException) { }
+    }
+
+    private delegate void Writer(string sql, params (string Key, object Value)[] parameters);
 
     // Replacing a run replaces its jobs too, so a rerun never mixes attempts.
     private static void Save(Writer write, SavedRun saved)
@@ -91,15 +104,17 @@ public sealed partial class UsageStore
     public SavedActivity Load(int now)
     {
         using var db = Open();
+        using (var tx = db.BeginTransaction())
         using (var expire = db.CreateCommand())
         {
             int cutoff = now - HistoryAnalysis.Retention;
-            bool text = SavedExpired(db, null, cutoff);
-            expire.CommandText = text ? ExpireAll + ExpireSaved : ExpireAll;
+            expire.Transaction = tx;
+            expire.CommandText = Expiry(db, tx, cutoff);
             expire.Parameters.AddWithValue("$cutoff", cutoff);
             expire.ExecuteNonQuery();
-            if (text) Compact(db);
+            tx.Commit();
         }
+        CompactIfDue(db);
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
             SELECT run,job,name,runner,labels,conclusion,since,started,ended FROM saved_jobs WHERE account=$account;

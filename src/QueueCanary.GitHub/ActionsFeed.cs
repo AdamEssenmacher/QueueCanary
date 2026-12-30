@@ -136,7 +136,7 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
             Workflow? latest = null;
             try { latest = ReadRun(await api.GetAsync($"{path}/{run.Id}", token)); }
             // A deleted run no longer decides anything.
-            catch (FeedException e) when (e.Message == "Access unavailable") { }
+            catch (FeedException e) when (e.NotFound) { }
             // Everything else in this refresh is complete, so keep the last known result and try again later.
             catch (FeedException e) when (!e.SignInRequired && e.Message != "Rate limited") { continue; }
             rechecked.Add(run.Id);

@@ -107,6 +107,25 @@ internal static partial class ProfileFixtures
             try { Strays(file, new Random(seed)); }
             finally { File.Delete(file); }
         }
+        // Block the rewrite after records expire. Deleting them still works, and a later write finishes the job.
+        void Sql(string text)
+        {
+            using var db = new SqliteConnection($"Data Source={path};Pooling=False");
+            db.Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = text;
+            cmd.ExecuteNonQuery();
+        }
+        store.Append(Batch(20000, Finished(4, 20000)));
+        Sql("CREATE TRIGGER block BEFORE DELETE ON rewrite_due BEGIN SELECT RAISE(ABORT, 'full'); END;");
+        int late = 20001 + HistoryAnalysis.Retention;
+        store.Append(Batch(late));
+        Check(store.Load(late).Runs.Length == 0, "A failed rewrite does not block expiry or loading");
+        // Leave a stray copy in a free page, as an interrupted rewrite could.
+        Sql("DROP TRIGGER block; PRAGMA secure_delete=OFF; CREATE TABLE stray(t); INSERT INTO stray VALUES ('Left behind'); DROP TABLE stray;");
+        Check(Contains(path, "Left behind"), "The stray copy exists");
+        store.Append(Batch(late + 1));
+        Check(!Contains(path, "Left behind"), "The next write finishes a postponed rewrite");
         Console.WriteLine("PASS saved changes round trip, upgrade, account isolation, alerts, clearing and expiry");
         return Task.CompletedTask;
     }).GetAwaiter().GetResult();
@@ -310,6 +329,13 @@ internal static partial class ProfileFixtures
         clock.Advance(121);
         await Refresh(seventh);
         Check(api.Reads(6) == reads, "Do not recheck the same failure every time");
+        api.Forbidden.Add(6);
+        clock.Advance(600);
+        await Refresh(seventh);
+        await Refresh(seventh);
+        Check(api.Reads(6) > reads && Only() is { Status: "Failed" } && flaky.Load(clock.Seconds).Runs.Any(r => r.Run.Id == 6),
+            "A forbidden recheck deletes nothing");
+        api.Forbidden.Clear();
         api.Runs = api.Runs.Select(r => r.Id == 6 ? r with { Attempt = 2, Conclusion = "success", Updated = clock.Seconds } : r).ToArray();
         clock.Advance(600);
         await Refresh(seventh);
@@ -330,6 +356,30 @@ internal static partial class ProfileFixtures
         await Refresh(seventh);
         Check(seventh.Changes.Items.All(c => c.Branch != "topic3") && flaky.Load(clock.Seconds).Runs.All(r => r.Run.Id != 8),
             "A failure deleted while the app was closed disappears after launch");
+
+        // A job finishes and leaves GitHub's list while saved history is still loading.
+        seventh.Stop();
+        api.Runs = [.. api.Runs, new(9, "topic4", null)];
+        flaky.LoadGate = new();
+        seventh = Launch(_ => flaky);
+        seventh.SetLive(true);
+        await Settled(seventh);
+        clock.Advance(60);
+        api.Finish(9, "failure");
+        seventh.Refresh(true);
+        await Settled(seventh);
+        Check(Completed(seventh).Contains("Job 9"), "See it finish");
+        api.Hidden.Add(9);
+        api.Runs = [.. api.Runs, new(10, "main", "success", Updated: clock.Seconds)];
+        clock.Advance(30);
+        seventh.Refresh(true);
+        await Settled(seventh);
+        flaky.LoadGate.Set();
+        await Quiet(seventh);
+        await Refresh(seventh);
+        flaky.LoadGate = null;
+        Check(Completed(seventh).Contains("Job 9") && flaky.Load(clock.Seconds).Runs.Any(r => r.Run.Id == 9 && r.Jobs.Length == 1),
+            "Finished work survives a slow load");
 
         // A clear the disk refuses stays visible and is retried, even across an account switch.
         flaky.FailClears = true;
@@ -399,7 +449,7 @@ internal static partial class ProfileFixtures
         public GitHubAccount Account = Original;
         public ApiRun[] Runs = [];
         public readonly HashSet<long> Hidden = [];
-        public readonly HashSet<long> Deleted = [];
+        public readonly HashSet<long> Deleted = [], Forbidden = [];
         public bool WithoutJobs;
         private readonly System.Collections.Concurrent.ConcurrentQueue<string> paths = [];
         public int Reads(long id) => paths.Count(p => p.EndsWith($"/runs/{id}"));
@@ -434,7 +484,8 @@ internal static partial class ProfileFixtures
             if (path.EndsWith("runs?per_page=10"))
                 return Json(new { workflow_runs = Runs.Where(r => !Hidden.Contains(r.Id)).OrderByDescending(r => r.Id).Select(Run).ToArray() });
             var run = Runs.Single(r => path.Contains($"/runs/{r.Id}/") || path.EndsWith($"/runs/{r.Id}"));
-            if (Deleted.Contains(run.Id)) throw new FeedException("Access unavailable");
+            if (Forbidden.Contains(run.Id)) throw new FeedException("Access unavailable");
+            if (Deleted.Contains(run.Id)) throw new FeedException("Access unavailable") { NotFound = true };
             if (!path.Contains("/jobs?")) return Json(Run(run));
             if (WithoutJobs) return Json(new { total_count = 0, jobs = Array.Empty<object>() });
             return Json(new { total_count = 1, jobs = new[] { new { id = run.Id * 100 + run.Attempt, name = $"Job {run.Id}",
