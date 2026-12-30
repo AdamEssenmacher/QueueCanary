@@ -111,6 +111,7 @@ internal static class ProfileFixtures
         await BatchSwitch();
         await BatchTimeout();
         await FailedDiscoveryReads();
+        await FirstInventoryCooldown();
         await BudgetSwitch();
         await ActivationBackoff();
         await DiscoveryFailures();
@@ -265,6 +266,52 @@ internal static class ProfileFixtures
         Check(firstLaunch.Sample.Current.Owner == Other.Login && firstLaunch.Connection.Current.Updated > 0,
             "A failed first inventory must not pause the previous login");
         Console.WriteLine("PASS failed inventory and budget reads verify identity, cooldowns and history");
+    }
+
+    private static async Task FirstInventoryCooldown()
+    {
+        foreach (string outcome in new[] { "same", "timeout" })
+        {
+            var api = new Api { Account = Other, FailedRead = ("user/repos", outcome) };
+            var profiles = ProfileStore.InMemory();
+            var session = new MonitorSession(profiles, source: api);
+            session.SetLive(true);
+            await Settled(session);
+            Check(api.FailedRead == null && api.IdentityFailure == null && profiles.Load(Other) == null,
+                "Do not seed a profile from the failed inventory");
+            string issue = outcome == "timeout" ? "GitHub timed out" : "Rate limited";
+            int until = session.Connection.Current.NextRetry;
+            int delay = until - session.Sample.Current.Second;
+            Check(session.Connection.Current.Issue == issue && Math.Abs(delay - 300) <= 1,
+                $"Expected a five-minute first inventory pause ({outcome}), got {delay}s");
+            api.IdentityFailure = "GitHub unavailable";
+            session.Refresh(true);
+            await Settled(session);
+            Check(session.Connection.Current.Issue == "GitHub unavailable" &&
+                session.Connection.Current.NextRetry == until && session.Health.Current.RateLimitedUntil == until,
+                "A second identity failure cannot shorten the inventory pause");
+            int before = api.Calls;
+            session.Refresh();
+            await Settled(session);
+            Check(api.Calls == before, "Automatic refresh respects the first inventory pause");
+            session.Refresh(true);
+            await Settled(session);
+            Check(api.Calls == before + 1 && session.Health.Current.RateLimitedUntil == until &&
+                session.Connection.Current.NextRetry == until && session.Projects.Items.Count == 0 &&
+                profiles.Load(Other) == null, "Manual refresh checks only identity during the first inventory pause");
+        }
+
+        var cancelled = new Api { Account = Other, FailedRead = ("user/repos", "timeout") };
+        var firstLaunch = new MonitorSession(source: cancelled);
+        cancelled.BeforeIdentityFailure = () => firstLaunch.SetLive(false);
+        firstLaunch.SetLive(true);
+        await Settled(firstLaunch);
+        Check(!firstLaunch.Connection.Current.Live, "Cancelled during the identity recheck");
+        firstLaunch.SetLive(true);
+        await Settled(firstLaunch);
+        Check(firstLaunch.Sample.Current.Owner == Other.Login && firstLaunch.Connection.Current.Updated > 0,
+            "A cancelled activation must not pause the next login");
+        Console.WriteLine("PASS first inventory cooldown survives a verification timeout but not cancellation");
     }
 
     private static async Task BudgetSwitch()
@@ -521,6 +568,7 @@ internal static class ProfileFixtures
         public bool SwitchDuringRead, SwitchDuringDiscovery, SignedOut;
         public int Calls, Inventories, ContributorInventories, SwitchAtBudget;
         public (string Endpoint, string Outcome)? FailedRead;
+        public Action? BeforeIdentityFailure;
         private int budgetChecks;
         public bool LimitBatch, LimitUserAfterBatch, LimitOahu, TimeoutAfterInventory, TimeoutAfterLimit;
         public string? SignOutAt, IdentityFailure, SwitchOnLimitedProject;
@@ -534,6 +582,7 @@ internal static class ProfileFixtures
             if (path == "user" && IdentityFailure is string issue)
             {
                 IdentityFailure = null;
+                BeforeIdentityFailure?.Invoke();
                 throw new FeedException(issue);
             }
             if (SwitchOnLimitedProject is string project && path.Contains($"/{project}/actions/"))

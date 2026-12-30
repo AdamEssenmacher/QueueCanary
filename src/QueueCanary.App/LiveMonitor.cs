@@ -137,9 +137,10 @@ public sealed partial class MonitorSession
         int until = Now + 300;
         GitHubAccount current;
         try { current = await GitHubAccount.ReadAsync(api, token); }
-        catch (AccountReadException error) when (error.Temporary && profile?.Account == account)
+        catch (AccountReadException error) when (error.Temporary)
         {
-            // Retain only the cooldown if identity temporarily cannot be confirmed.
+            // The callback belongs to the account selected before the read,
+            // even when its first inventory has not produced a profile yet.
             token.ThrowIfCancellationRequested();
             pendingPause?.Invoke(until);
             throw;
@@ -231,12 +232,14 @@ public sealed partial class MonitorSession
             ? error.Message : "Cannot load GitHub profile";
         if (issue == "Rate limited") polling.PauseWatched(Now + 300);
         int deadline = polling.WatchedUntil;
-        if (profile != null && error is AccountReadException { Temporary: true })
+        // Keep the selected polling state through temporary failures, including
+        // retries before the first profile is ready.
+        if (error is not AccountReadException { Temporary: true } && issue != "Rate limited") ResetProfile();
+        else if (profile != null)
         {
             StartHistorySegment();
             MarkStale(issue);
         }
-        else ResetProfile();
         lastAttempt = Now;
         failures = Math.Min(failures + 1, 5);
         connection.Set(new(true, false, 0, issue, false, Math.Max(Now + (15 << failures), deadline), default));
