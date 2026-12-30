@@ -35,6 +35,7 @@ struct UsageHistory: View {
     private var owner: OwnerStats { contributor ? model.coverage.contributor : model.coverage.personal }
     private var choice: HistoryFilter { HistoryFilter(owner: owner.owner, mac: mac, hours: hours) }
     private var report: HistoryReport { model.report }
+    private var hasProfile: Bool { !model.coverage.personal.owner.isEmpty }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -42,19 +43,23 @@ struct UsageHistory: View {
                 Text("Usage history").font(.title.bold())
                 Spacer()
                 Button(model.connection.issue.isEmpty ? "Refresh" : "Retry", systemImage: "arrow.clockwise", action: model.refresh)
-                    .disabled(model.connection.refreshing || model.health.rateLimitedUntil > model.sample.second)
+                    .disabled(model.connection.refreshing)
                     .keyboardShortcut("r")
                 LimitsButton(model: model)
                 Menu {
                     Button("Clear saved history…", role: .destructive) { confirmClear = true }
                 } label: { Image(systemName: "ellipsis.circle") }.fixedSize()
-                .help("History options")
+                .help("History options").disabled(!hasProfile)
             }.padding(.bottom, 12)
             HStack(spacing: 12) {
-                Picker("Owner", selection: $contributor) {
-                    Text(model.coverage.personal.owner).tag(false)
-                    Text(model.coverage.contributor.owner).tag(true)
-                }.fixedSize()
+                if !model.coverage.contributor.owner.isEmpty {
+                    Picker("Owner", selection: $contributor) {
+                        Text(model.coverage.personal.owner).tag(false)
+                        Text(model.coverage.contributor.owner).tag(true)
+                    }.fixedSize()
+                } else {
+                    Text(model.coverage.personal.owner).lineLimit(1)
+                }
                 Picker("Runner", selection: $mac) {
                     Text("Hosted macOS").tag(true)
                     Text("All hosted").tag(false)
@@ -65,10 +70,13 @@ struct UsageHistory: View {
                     Text("24 hours").tag(Int32(24))
                     Text("7 days").tag(Int32(168))
                 }.pickerStyle(.segmented).frame(width: 212)
-            }.labelsHidden().padding(.bottom, 16)
+            }.labelsHidden().padding(.bottom, 16).disabled(!hasProfile)
             Divider()
             ScrollView {
-                if report.filter != choice || report.asOf == 0 && report.error.isEmpty {
+                if !hasProfile {
+                    ContentUnavailableView("History unavailable", systemImage: "person.crop.circle.badge.exclamationmark",
+                        description: Text(model.connection.issue.isEmpty ? "Connecting to GitHub…" : model.connection.issue))
+                } else if report.filter != choice || report.asOf == 0 && report.error.isEmpty {
                     ProgressView("Loading history…").padding(50)
                 } else if !report.error.isEmpty {
                     ContentUnavailableView(report.error, systemImage: "externaldrive.badge.exclamationmark")
@@ -102,7 +110,7 @@ struct UsageHistory: View {
             Button("Cancel", role: .cancel) {}
             Button("Clear history", role: .destructive, action: model.clearHistory)
         } message: {
-            Text("Delete all seven days of usage and wait observations for both owners in this profile. Live monitoring will continue.")
+            Text("Delete all seven days of usage and wait observations for all owners in this profile. Live monitoring will continue.")
         }
     }
 

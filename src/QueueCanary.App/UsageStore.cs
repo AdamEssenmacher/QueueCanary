@@ -123,10 +123,11 @@ public sealed class UsageStore(string path, string account) : IUsageStore
                     ("owner", key.Item1), ("job", key.Item2));
         }
 
+        // The seven-day retention promise also covers profiles that stop polling.
         Write("""
-            DELETE FROM samples WHERE account=$account AND at < $cutoff;
-            DELETE FROM waits WHERE account=$account AND started < $cutoff;
-            DELETE FROM pending WHERE account=$account AND last_seen < $cutoff;
+            DELETE FROM samples WHERE at < $cutoff;
+            DELETE FROM waits WHERE started < $cutoff;
+            DELETE FROM pending WHERE last_seen < $cutoff;
             """, ("cutoff", batch.At - HistoryAnalysis.Retention));
         tx.Commit();
     }

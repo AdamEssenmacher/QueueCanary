@@ -87,7 +87,7 @@ case "$command" in
     smoke)
         log=artifacts/host-smoke.log
         SMOKE_TIMEOUT_SECONDS=60 bash "$oahu/tests/macos/run-smoke.sh" "$app" 'PASS QueueCanary host' --smoke | tee "$log"
-        for message in 'Swift popover 0' 'Swift dashboard 1' 'Swift popover 2' 'Swift dashboard 52' 'PASS project route' 'PASS table selection' 'Retained closed Swift models: 0'; do
+        for message in 'Swift popover 0' 'Swift dashboard 1' 'Swift popover 2' 'Swift dashboard 52' 'PASS project route' 'PASS distinct status routes' 'PASS watchlist selection' 'PASS background selection' 'PASS other jobs selection' 'PASS table selection' 'Retained closed Swift models: 0'; do
             grep -Fxq "$message" "$log" || { echo "Missing update: $message" >&2; exit 1; }
         done
         echo 'PASS SwiftUI received state in both surfaces and replayed it on reopen'

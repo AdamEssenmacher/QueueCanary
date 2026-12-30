@@ -14,44 +14,40 @@ public sealed partial class MonitorSession
     private readonly OwnerDiscovery discovery;
     private readonly StateSource<Coverage> coverage;
     public IOahuState<Coverage> Coverage => coverage;
-    private ReferenceLimits limits;
-    private readonly Action<ReferenceLimits>? persist;
     private readonly Dictionary<string, string> issues = [];
     private readonly Dictionary<string, ProjectSample[]> background = [];
     private CancellationTokenSource? scan;
-    private ApiBudget? budget;
     private int nextScan;
-    private int retryScan;
 
-    public MonitorSession(ReferenceLimits? initial = null, Action<ReferenceLimits>? save = null, IUsageStore? store = null,
-        string[]? watchlist = null, Action<string[]>? saveWatchlist = null, bool stress = false, IGitHubApi? source = null)
+    public MonitorSession(ProfileStore? profiles = null, Func<string, IUsageStore>? historyFor = null,
+        bool stress = false, IGitHubApi? source = null, TimeProvider? timeProvider = null)
     {
+        this.profiles = profiles ?? ProfileStore.InMemory();
+        this.historyFor = historyFor;
+        clock = timeProvider ?? TimeProvider.System;
+        polling = new(clock);
+        health = new(new(Now, 0, 0, 0, 0, 0, 0, 0, 0));
         api = new(source ?? new GitHubCli());
-        feed = new(api, TimeProvider.System);
-        discovery = new(api, TimeProvider.System);
+        feed = new(api, clock);
+        discovery = new(api, clock);
         this.stress = stress;
-        this.saveWatchlist = saveWatchlist;
-        if (watchlist != null && enabled.Overlaps(watchlist)) enabled.IntersectWith(watchlist);
-        limits = initial is { Valid: true } ? initial : new();
-        persist = save;
-        storage = store;
         coverage = new(BuildCoverage([]));
         sample = new(Frame(0, 0, true));
     }
 
     public void Configure(ReferenceLimits value)
     {
-        if (!connection.Current.Live) return;
-        if (!value.Valid || value == limits) return;
-        bool scopeChanged = value.IncludePublic != limits.IncludePublic;
-        limits = value;
-        persist?.Invoke(value);
+        if (profile == null) return;
+        if (!value.Valid || value == Limits) return;
+        bool scopeChanged = value.IncludePublic != Limits.IncludePublic;
+        profile = profile with { Limits = value };
+        profiles.Save(profile);
         bool continueScan = scan != null || nextScan == 0;
         if (scopeChanged)
         {
             CancelScan();
-            background.Remove(Replay.Plugin.Owner);
-            issues.Remove(Replay.Plugin.Owner);
+            background.Remove(Contributor);
+            issues.Remove(Contributor);
             if (value.IncludePublic || continueScan) nextScan = 0;
         }
         Publish(false);
@@ -74,30 +70,57 @@ public sealed partial class MonitorSession
         coverage.Set(BuildCoverage([]));
     }
 
+    private const string PendingInventory = "Waiting for repository discovery";
+
+    // A watchlist edit changes one repository's source. Only a profile reset
+    // invalidates the entire inventory. Keep any more specific scan error.
+    private void ReconcileInventory(Repository project, bool watching)
+    {
+        nextScan = 0;
+        if (project.Owner != Login && !Limits.IncludePublic) return;
+        issues.TryAdd(project.Owner, PendingInventory);
+        var previous = background.GetValueOrDefault(project.Owner, []);
+        var remaining = previous.Where(s => !s.Project.Id.Equals(project.Id, StringComparison.OrdinalIgnoreCase));
+        // Keep a known owned repository in the denominator until the next inventory.
+        // Contributor repositories must first be confirmed public by discovery.
+        if (!watching && project.Owner == Login)
+        {
+            var pending = ProjectSample.Empty(project with { Watched = false });
+            remaining = remaining.Append(pending with { Error = PendingInventory });
+        }
+        background[project.Owner] = remaining.ToArray();
+    }
+
+    private string InventoryIssue(string owner)
+    {
+        if (owner.Length == 0 || (owner != Login && !Limits.IncludePublic)) return "";
+        return issues.GetValueOrDefault(owner, background.ContainsKey(owner) ? "" : PendingInventory);
+    }
+
     // Separate cancellation and scheduling let the watched feed publish mid-scan.
     public void ScanOwners()
     {
-        if (suspended || !connection.Current.Live || scan != null || Now < retryScan || connection.Current.Updated == 0) return;
+        if (suspended || profile == null || scan != null || Now < polling.DiscoveryUntil || connection.Current.Updated == 0) return;
         scan = new CancellationTokenSource();
         nextScan = 0;
         Publish(false);
-        _ = Discover(scan);
+        _ = Discover(scan, profile.Account);
     }
 
-    private async Task Discover(CancellationTokenSource operation)
+    private async Task Discover(CancellationTokenSource operation, GitHubAccount account)
     {
         var token = operation.Token;
         var watched = samples.Select(s => s.Project).ToArray();
-        string[] owners = limits.IncludePublic ? [Replay.Owner, Replay.Plugin.Owner] : [Replay.Owner];
+        string[] owners = Limits.IncludePublic && Contributor != "" ? [Login, Contributor] : [Login];
         try
         {
             foreach (var owner in owners)
             {
                 try
                 {
-                    await CheckBudget(token);
-                    var inventory = await Task.Run(() => discovery.ListAsync(Replay.Owner, owner, watched, token), token);
-                    token.ThrowIfCancellationRequested();
+                    await CheckBudget(account, token);
+                    var inventory = await ReadVerified(account,
+                        () => discovery.ListAsync(account.Login, owner, watched, token), polling.PauseDiscovery, token);
                     var prior = background.GetValueOrDefault(owner, []).ToDictionary(p => p.Project.Id,
                         StringComparer.OrdinalIgnoreCase);
                     var current = inventory.Select(p => prior.TryGetValue(p.Id, out var old) && p == old.Project
@@ -111,7 +134,7 @@ public sealed partial class MonitorSession
                     int processed = 0;
                     foreach (var indices in order.Chunk(8))
                     {
-                        if (processed > 0) await CheckBudget(token);
+                        if (processed > 0) await CheckBudget(account, token);
                         var batch = indices.Select(i => current[i]).ToArray();
                         var result = await Task.Run(() => discovery.ReadBatchAsync(batch, token), token);
                         token.ThrowIfCancellationRequested();
@@ -129,15 +152,29 @@ public sealed partial class MonitorSession
                                 for (int i = 0; i < retry.Length; i++) result[retry[i]] = retried[i];
                             }
                         }
+                        bool limited = result.Any(s => s.Error == "Rate limited");
+                        await VerifyIdentity(account, token, limited ? polling.PauseDiscovery : null);
                         for (int i = 0; i < indices.Length; i++) current[indices[i]] = result[i];
                         processed += result.Length;
                         Publish(false);
-                        if (result.Any(p => p.Error == "Rate limited"))
-                        {
-                            retryScan = Now + 300;
-                            throw new FeedException("Rate limited");
-                        }
+                        if (limited) throw new FeedException("Rate limited");
                     }
+                }
+                catch (AccountChangedException)
+                {
+                    token.ThrowIfCancellationRequested();
+                    SetLive(true);
+                    return;
+                }
+                catch (Exception error) when (error is AccountReadException or FeedException { SignInRequired: true })
+                {
+                    token.ThrowIfCancellationRequested();
+                    // HandleFailure cancels this scan and suppresses its final write.
+                    // Keep the normal automatic interval if the profile survives.
+                    if (error is AccountReadException { Temporary: true })
+                        nextScan = Math.Max(Now + 600, polling.DiscoveryUntil);
+                    HandleFailure(error);
+                    return;
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
@@ -145,7 +182,7 @@ public sealed partial class MonitorSession
                     issues[owner] = e is FeedException ? e.Message : "Discovery unavailable";
                     if (background.TryGetValue(owner, out var previous))
                         background[owner] = previous.Select(s => s with { Error = issues[owner] }).ToArray();
-                    if (retryScan > Now)
+                    if (polling.DiscoveryUntil > Now)
                     {
                         foreach (var pending in owners.SkipWhile(o => o != owner).Skip(1))
                         {
@@ -164,7 +201,7 @@ public sealed partial class MonitorSession
             if (scan == operation)
             {
                 scan = null;
-                nextScan = Math.Max(Now + 600, retryScan);
+                nextScan = Math.Max(Now + 600, polling.DiscoveryUntil);
                 Publish(false);
                 Record(false, Now);
             }
@@ -172,13 +209,12 @@ public sealed partial class MonitorSession
         }
     }
 
-    private async Task CheckBudget(CancellationToken token)
+    private async Task CheckBudget(GitHubAccount account, CancellationToken token)
     {
-        var current = await Task.Run(() => discovery.BudgetAsync(token), token);
-        token.ThrowIfCancellationRequested();
-        budget = current;
+        var current = await ReadVerified(account, () => discovery.BudgetAsync(token), polling.PauseDiscovery, token);
+        polling.Budget = current;
         if (!current.Low) return;
-        retryScan = Math.Max(Now + 60, current.Reset);
+        polling.PauseDiscovery(Math.Max(Now + 60, current.Reset));
         throw new FeedException("API budget low");
     }
 
@@ -193,8 +229,9 @@ public sealed partial class MonitorSession
     }
 
     private Coverage BuildCoverage(ProjectSample[] sources) => new(
-        Summarize(Replay.Owner, sources, limits.Macs, limits.Hosted, issues.GetValueOrDefault(Replay.Owner, "")),
-        Summarize(Replay.Plugin.Owner, sources, limits.ContributorMacs, limits.ContributorHosted,
-            issues.GetValueOrDefault(Replay.Plugin.Owner, "")),
-        limits.IncludePublic, scan != null, retryScan, budget?.Remaining ?? -1, budget?.Reset ?? 0);
+        Summarize(Login, sources, Limits.Macs, Limits.Hosted, InventoryIssue(Login)),
+        Summarize(Contributor, sources, Limits.ContributorMacs, Limits.ContributorHosted,
+            InventoryIssue(Contributor)),
+        Limits.IncludePublic, scan != null, profile == null ? 0 : polling.DiscoveryUntil,
+        profile == null ? -1 : polling.Budget?.Remaining ?? -1, profile == null ? 0 : polling.Budget?.Reset ?? 0);
 }

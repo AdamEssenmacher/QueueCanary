@@ -39,8 +39,6 @@ internal static class OwnerFixtures
         Check(new ReferenceLimits(8, 20, 6).Valid && !new ReferenceLimits(21, 20).Valid &&
             !new ReferenceLimits(0, 20).Valid && !new ReferenceLimits(8, 20, 5, 4).Valid,
             "Reference limit validation");
-        Check(new MonitorSession(new(8, 30)).Coverage.Current.Personal is { MacLimit: 8, HostedLimit: 30 },
-            "Reload custom settings");
         Console.WriteLine("PASS owner pagination, private scope, unwatched Mac, partial results, quota and limits");
     }
 
@@ -52,7 +50,7 @@ internal static class OwnerFixtures
             static Task<JsonElement> Json(object item) => Task.FromResult(JsonSerializer.SerializeToElement(item));
             static object Repo(string owner, string name, bool restricted = false) =>
                 new { owner = new { login = owner }, name, @private = restricted };
-            if (path == "user") return Json(new { login = Replay.Owner });
+            if (path == "user") return Json(new { id = 8496021, login = Replay.Owner });
             if (path == "rate_limit") return Json(new { resources = new { core = new { remaining = 99, limit = 5000, reset = 100 } } });
             if (path.StartsWith("user/repos?"))
             {

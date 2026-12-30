@@ -1,6 +1,6 @@
 # Contributing to QueueCanary
 
-QueueCanary is a native Mac demo of [OAHU](https://github.com/AdamEssenmacher/oahu). Start with the offline replay. The live profile currently uses the maintainer’s GitHub login and a fixed set of repositories.
+QueueCanary is a native Mac demo of [OAHU](https://github.com/AdamEssenmacher/oahu). Start with the offline replay. Live mode follows the active GitHub CLI account. Use [monitoring profile](docs/monitoring-profiles.md) fixtures for account changes and isolated storage for migration tests.
 
 ## Run the checks
 

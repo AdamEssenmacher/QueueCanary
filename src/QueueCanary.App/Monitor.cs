@@ -65,6 +65,13 @@ public sealed partial class MonitorSession
         if (sample.Current.Playing) Seek((sample.Current.Second + 1) % 60);
     }
 
+    private void ShowReplay()
+    {
+        connection.Set(new(false, false, 0, "", true, 0, default));
+        history.Set(Replay.History().ToOahuList());
+        sample.Set(Frame(sample.Current.Tick + 1, 0, true));
+    }
+
     private void Seek(int second)
     {
         if (connection.Current.Live) return;

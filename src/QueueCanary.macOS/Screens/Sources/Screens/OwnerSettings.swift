@@ -25,15 +25,19 @@ struct OwnerHeader: View {
         let coverage = model.coverage
         let stats = contributor ? coverage.contributor : coverage.personal
         HStack(spacing: 12) {
-            Picker("Capacity owner", selection: $contributor) {
-                Text(coverage.personal.owner).tag(false)
-                Text(coverage.contributor.owner).tag(true)
-            }.labelsHidden().fixedSize().help("Choose whose hosted usage to estimate")
+            if !coverage.contributor.owner.isEmpty {
+                Picker("Capacity owner", selection: $contributor) {
+                    Text(coverage.personal.owner).tag(false)
+                    Text(coverage.contributor.owner).tag(true)
+                }.labelsHidden().fixedSize().help("Choose whose hosted usage to estimate")
+            } else {
+                Text(coverage.personal.owner).fontWeight(.medium)
+            }
             Button {
                 showing = true
             } label: {
                 Label(stats.countText(coverage.scanning), systemImage: coverage.scanning ? "arrow.triangle.2.circlepath" : "list.bullet")
-            }.buttonStyle(.borderless)
+            }.buttonStyle(.borderless).disabled(coverage.personal.owner.isEmpty)
             if contributor {
                 Text(stats.macLimit > 0 || stats.hostedLimit > 0 ? "Partial · Custom" : "Partial coverage")
             } else {
@@ -57,6 +61,7 @@ struct LimitsButton: View {
     var body: some View {
         Button("Limits", systemImage: "slider.horizontal.3") { showing = true }
             .keyboardShortcut(",")
+            .disabled(model.coverage.personal.owner.isEmpty)
             .sheet(isPresented: $showing) { OwnerSettings(model: model, tab: 0) }
             .onChange(of: model.connection.updated) { old, now in
                 if old == 0 && now > 0 && ProcessInfo.processInfo.arguments.contains("--live-smoke") {
@@ -151,17 +156,19 @@ struct OwnerSettings: View {
             inputs($macs, $hosted)
             Text("macOS jobs count toward both limits. These values are local references and never change GitHub settings.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Divider()
-            HStack {
-                Text(model.coverage.contributor.owner).font(.title3.bold())
-                Spacer()
-                Text("Partial coverage").foregroundStyle(.secondary)
+            if !model.coverage.contributor.owner.isEmpty {
+                Divider()
+                HStack {
+                    Text(model.coverage.contributor.owner).font(.title3.bold())
+                    Spacer()
+                    Text("Partial coverage").foregroundStyle(.secondary)
+                }
+                inputs($secondaryMac, $secondaryHosted)
+                Text("Leave either field blank when the owner’s limit is unknown.").foregroundStyle(.secondary)
+                Toggle("Include this owner’s other public repositories", isOn: $includePublic)
+                Text("Private activity may be missing even when all public repositories have been checked.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            inputs($secondaryMac, $secondaryHosted)
-            Text("Leave either field blank when the owner’s limit is unknown.").foregroundStyle(.secondary)
-            Toggle("Include this owner’s other public repositories", isOn: $includePublic)
-            Text("Private activity may be missing even when all public repositories have been checked.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if draft == nil {
                 Text("Enter whole numbers from 1 to 100,000. macOS cannot exceed the total.")
                     .foregroundStyle(.red).font(.callout)
@@ -179,7 +186,7 @@ struct OwnerSettings: View {
                     .disabled(c.scanning || model.connection.updated == 0 || c.blockedUntil > model.sample.second)
             }
             List {
-                ForEach([c.personal, c.contributor], id: \.owner) { stats in
+                ForEach([c.personal, c.contributor].filter { !$0.owner.isEmpty }, id: \.owner) { stats in
                     Section {
                         if !stats.issue.isEmpty { Text(stats.issue).foregroundStyle(.orange) }
                         ForEach(model.projects.filter { $0.owner == stats.owner && ($0.watched || !$0.preset) }) { p in

@@ -27,11 +27,9 @@ internal sealed class CountedApi(IGitHubApi inner) : IGitHubApi
 public sealed partial class MonitorSession
 {
     private readonly CountedApi api;
-    private readonly StateSource<SessionHealth> health = new(new(Now, 0, 0, 0, 0, 0, 0, 0, 0));
+    private readonly StateSource<SessionHealth> health;
     public IOahuState<SessionHealth> Health => health;
-    private readonly Action<string[]>? saveWatchlist;
     private readonly bool stress;
-    private int rateLimitedUntil;
     private bool suspended;
 
     private void MeasureRefresh(ProjectSample[] prior, ProjectSample[] result)
@@ -62,7 +60,13 @@ public sealed partial class MonitorSession
     {
         suspended = true;
         Stop();
-        BreakHistory();
+        StartHistorySegment();
+    }
+
+    private void MarkWatchedStale(string issue)
+    {
+        samples = samples.Select(s => s with { Error = issue }).ToArray();
+        health.Set(health.Current with { Gaps = health.Current.Gaps + 1 });
     }
 
     public void Resume()
@@ -70,13 +74,13 @@ public sealed partial class MonitorSession
         suspended = false;
         if (!connection.Current.Live) return;
         // Keep the last view and its selection, but never bridge the sleep interval.
-        samples = samples.Select(s => s with { Error = "Reconnecting" }).ToArray();
-        foreach (var key in background.Keys.ToArray())
-            background[key] = background[key].Select(s => s with { Error = "Reconnecting" }).ToArray();
         nextScan = 0;
-        connection.Set(connection.Current with { Issue = "Reconnecting", Refreshing = false, NextRetry = rateLimitedUntil });
-        health.Set(health.Current with { Gaps = health.Current.Gaps + 1 });
+        string issue = AutomaticRefreshPaused ? connection.Current.Issue : "Reconnecting";
+        MarkWatchedStale(issue);
+        foreach (var key in background.Keys.ToArray())
+            background[key] = background[key].Select(s => s with { Error = issue }).ToArray();
+        connection.Set(connection.Current with { Issue = issue, Refreshing = false });
         Publish(false);
-        Refresh(true);
+        Refresh();
     }
 }

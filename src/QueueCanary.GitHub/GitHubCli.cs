@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace QueueCanary.GitHub;
 
@@ -36,18 +37,7 @@ public sealed class GitHubCli : IGitHubApi
             await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
             string error = await errors.ConfigureAwait(false);
             string json = await body.ConfigureAwait(false);
-            if (process.ExitCode != 0)
-            {
-                // Never forward raw CLI output or headers to the UI or logs.
-                throw new FeedException(error switch
-                {
-                    _ when error.Contains("rate limit", StringComparison.OrdinalIgnoreCase) ||
-                        error.Contains("429") => "Rate limited",
-                    _ when error.Contains("401") || error.Contains("gh auth login") => "Sign in with gh auth login",
-                    _ when error.Contains("403") || error.Contains("404") => "Access unavailable",
-                    _ => "GitHub unavailable"
-                });
-            }
+            if (process.ExitCode != 0) throw ClassifyError(error);
             return JsonElement.Parse(json);
         }
         catch (OperationCanceledException)
@@ -57,6 +47,26 @@ public sealed class GitHubCli : IGitHubApi
             throw new FeedException("GitHub timed out");
         }
     }
+
+    internal static FeedException ClassifyError(string error)
+    {
+        // Transport errors include request URLs. Only an HTTP marker identifies a status code.
+        string status = Regex.Match(error, @"\bHTTP ([0-9]{3})\b").Groups[1].Value;
+        // Never forward raw CLI output or headers to the UI or logs.
+        return new FeedException(status switch
+        {
+            "401" => FeedException.SignInMessage,
+            "429" => "Rate limited",
+            _ when error.Contains("rate limit", StringComparison.OrdinalIgnoreCase) => "Rate limited",
+            _ when error.Contains("gh auth login", StringComparison.Ordinal) => FeedException.SignInMessage,
+            "403" or "404" => "Access unavailable",
+            _ => "GitHub unavailable"
+        });
+    }
 }
 
-public sealed class FeedException(string message) : Exception(message);
+public sealed class FeedException(string message) : Exception(message)
+{
+    internal const string SignInMessage = "Sign in with gh auth login";
+    public bool SignInRequired => Message == SignInMessage;
+}

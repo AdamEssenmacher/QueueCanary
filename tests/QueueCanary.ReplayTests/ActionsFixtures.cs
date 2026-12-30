@@ -43,9 +43,10 @@ internal static class ActionsFixtures
         var mismatch = await Read(done);
         Assert(!mismatch.Fresh && mismatch.Error.Contains(Replay.Owner), "Detect gh account change");
         api = new FixtureApi();
-        string[] saved = [];
-        var session = new MonitorSession(watchlist: [Replay.Oahu.Id, Replay.Google.Id],
-            saveWatchlist: ids => saved = ids, source: api);
+        var profiles = ProfileStore.InMemory();
+        var account = new GitHubAccount(8496021, Replay.Owner);
+        profiles.Save(profiles.Load(account)! with { Watched = [Replay.Oahu.Id, Replay.Google.Id] });
+        var session = new MonitorSession(profiles, source: api);
         async Task Settled()
         {
             for (int i = 0; i < 200 && (session.Connection.Current.Refreshing || session.Coverage.Current.Scanning); i++)
@@ -57,9 +58,35 @@ internal static class ActionsFixtures
         Assert(session.Projects.Items.Count(p => p.Watched) == 2, "Watchlist restored");
         session.ToggleProject(Replay.Google.Id);
         await Settled();
-        Assert(saved.SequenceEqual([Replay.Oahu.Id]), "Watchlist saved");
+        Assert(profiles.Load(account)!.Watched.SequenceEqual([Replay.Oahu.Id]), "Watchlist saved");
         session.ToggleProject(Replay.Oahu.Id);
         Assert(session.Projects.Items.Count(p => p.Watched) == 1, "Keep last repository");
+        session.Navigate(Replay.Oahu.Id);
+        var selected = session.Destination.Current;
+        session.Suspend();
+        api.TimeoutUser = true;
+        session.Resume();
+        await Settled();
+        Assert(session.Connection.Current.Issue == "GitHub timed out" && session.Jobs.Items.Count == 101 &&
+            session.Jobs.Items.All(j => j.Frozen > 0) && !session.Connection.Current.PersonalAvailable &&
+            session.Destination.Current == selected, "Temporary user lookup failure on wake preserves stale selection");
+        api.TimeoutUser = false;
+        session.Refresh(true);
+        await Settled();
+        Assert(session.Connection.Current.Issue == "" && session.Jobs.Items.All(j => j.Frozen == 0),
+            "A successful identity check and refresh thaw the snapshot");
+        api.TimeoutUser = true;
+        session.ToggleProject(Replay.Google.Id);
+        await Settled();
+        Assert(session.Projects.Items.Count(p => p.Watched) == 2 && session.Jobs.Items.Count == 101 &&
+            session.Jobs.Items.All(j => j.Frozen > 0) && session.Destination.Current == selected &&
+            session.Connection.Current.Issue == "GitHub timed out", "Watchlist edits retain verified jobs while offline");
+        api.TimeoutUser = false;
+        session.ToggleProject(Replay.Google.Id);
+        await Settled();
+        session.Refresh(true);
+        await Settled();
+        Assert(session.Connection.Current is { Issue: "", NextRetry: 0 }, "Recover before testing a normal wake");
         var h = session.Health.Current;
         var tick = session.Sample.Current.Tick;
         session.Pulse(false);
@@ -70,7 +97,8 @@ internal static class ActionsFixtures
         api.Truncate = true;
         session.Resume();
         await Settled();
-        Assert(session.Connection.Current.Issue != "" && session.Jobs.Items.Count == 101, "Retain stale jobs on failed wake");
+        Assert(session.Health.Current.Requests > h.Requests && session.Connection.Current.Issue != "" &&
+            session.Jobs.Items.Count == 101, "Wake without a pause refreshes and retains stale jobs on failure");
         api.Truncate = false;
         session.Refresh(true);
         await Settled();
@@ -92,7 +120,7 @@ internal static class ActionsFixtures
 
     private sealed class FixtureApi : IGitHubApi
     {
-        public bool Finished, Truncate, WrongAccount;
+        public bool Finished, Truncate, WrongAccount, TimeoutUser;
 
         public Task<JsonElement> GetAsync(string path, CancellationToken cancellation)
         {
@@ -102,7 +130,8 @@ internal static class ActionsFixtures
             if (path == "rate_limit")
                 return Json(new { resources = new { core = new { remaining = 4000, limit = 5000, reset = 0 } } });
             if (path.StartsWith("user/repos")) return Json(Array.Empty<int>());
-            if (path == "user") return Json(new { login = WrongAccount ? "another" : Replay.Owner });
+            if (path == "user" && TimeoutUser) throw new FeedException("GitHub timed out");
+            if (path == "user") return Json(new { id = WrongAccount ? 42 : 8496021, login = WrongAccount ? "another" : Replay.Owner });
             if (path.Contains("/jobs?"))
             {
                 bool second = path.EndsWith("page=2");
