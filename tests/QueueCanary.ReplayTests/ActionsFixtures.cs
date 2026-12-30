@@ -43,9 +43,10 @@ internal static class ActionsFixtures
         var mismatch = await Read(done);
         Assert(!mismatch.Fresh && mismatch.Error.Contains(Replay.Owner), "Detect gh account change");
         api = new FixtureApi();
-        string[] saved = [];
-        var session = new MonitorSession(watchlist: [Replay.Oahu.Id, Replay.Google.Id],
-            saveWatchlist: ids => saved = ids, source: api);
+        var profiles = ProfileStore.InMemory();
+        var account = new GitHubAccount(8496021, Replay.Owner);
+        profiles.Save(profiles.Load(account)! with { Watched = [Replay.Oahu.Id, Replay.Google.Id] });
+        var session = new MonitorSession(profiles, source: api);
         async Task Settled()
         {
             for (int i = 0; i < 200 && (session.Connection.Current.Refreshing || session.Coverage.Current.Scanning); i++)
@@ -57,7 +58,7 @@ internal static class ActionsFixtures
         Assert(session.Projects.Items.Count(p => p.Watched) == 2, "Watchlist restored");
         session.ToggleProject(Replay.Google.Id);
         await Settled();
-        Assert(saved.SequenceEqual([Replay.Oahu.Id]), "Watchlist saved");
+        Assert(profiles.Load(account)!.Watched.SequenceEqual([Replay.Oahu.Id]), "Watchlist saved");
         session.ToggleProject(Replay.Oahu.Id);
         Assert(session.Projects.Items.Count(p => p.Watched) == 1, "Keep last repository");
         var h = session.Health.Current;
@@ -102,7 +103,7 @@ internal static class ActionsFixtures
             if (path == "rate_limit")
                 return Json(new { resources = new { core = new { remaining = 4000, limit = 5000, reset = 0 } } });
             if (path.StartsWith("user/repos")) return Json(Array.Empty<int>());
-            if (path == "user") return Json(new { login = WrongAccount ? "another" : Replay.Owner });
+            if (path == "user") return Json(new { id = WrongAccount ? 42 : 8496021, login = WrongAccount ? "another" : Replay.Owner });
             if (path.Contains("/jobs?"))
             {
                 bool second = path.EndsWith("page=2");

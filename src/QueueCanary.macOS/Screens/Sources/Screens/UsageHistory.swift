@@ -51,10 +51,14 @@ struct UsageHistory: View {
                 .help("History options")
             }.padding(.bottom, 12)
             HStack(spacing: 12) {
-                Picker("Owner", selection: $contributor) {
-                    Text(model.coverage.personal.owner).tag(false)
-                    Text(model.coverage.contributor.owner).tag(true)
-                }.fixedSize()
+                if !model.coverage.contributor.owner.isEmpty {
+                    Picker("Owner", selection: $contributor) {
+                        Text(model.coverage.personal.owner).tag(false)
+                        Text(model.coverage.contributor.owner).tag(true)
+                    }.fixedSize()
+                } else {
+                    Text(model.coverage.personal.owner).lineLimit(1)
+                }
                 Picker("Runner", selection: $mac) {
                     Text("Hosted macOS").tag(true)
                     Text("All hosted").tag(false)

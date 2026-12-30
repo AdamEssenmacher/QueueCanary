@@ -36,6 +36,7 @@ struct SessionControls: View {
                                 .disabled(project.watched && model.watchlist.count == 1)
                         }
                     } label: { Label("Watchlist", systemImage: "eye") }.fixedSize()
+                        .disabled(model.watchlist.isEmpty)
                 }
                 Button(model.connection.issue.isEmpty ? "Refresh" : "Retry", systemImage: "arrow.clockwise", action: model.refresh)
                     .keyboardShortcut("r")

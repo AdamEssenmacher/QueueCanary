@@ -24,7 +24,7 @@ public sealed class OwnerDiscovery(IGitHubApi api, TimeProvider clock)
     {
         var user = await api.GetAsync("user", token);
         if (!string.Equals(user.GetProperty("login").GetString(), login, StringComparison.OrdinalIgnoreCase))
-            throw new FeedException($"Switch gh to {login}");
+            throw new AccountChangedException();
 
         bool personal = owner == login;
         string prefix = personal ? "user/repos?affiliation=owner&visibility=all"

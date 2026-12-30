@@ -3,7 +3,6 @@ using AppKit;
 using CoreGraphics;
 using Foundation;
 using QueueCanary.App;
-using QueueCanary.Core;
 
 namespace QueueCanary.Mac;
 
@@ -11,32 +10,27 @@ namespace QueueCanary.Mac;
 public sealed partial class AppDelegate : NSApplicationDelegate
 {
     private readonly MonitorSession session;
-    private const string PreferencesKey = "QueueCanary.Limits.AdamEssenmacher.v1";
 
     public AppDelegate()
     {
-        if (Testing || NSProcessInfo.ProcessInfo.Arguments.Contains("--live-smoke"))
+        if (Testing)
         {
-            session = Testing ? new(stress: true) : new(store: new UsageStore(
-                Path.Combine(Path.GetTempPath(), $"QueueCanary-test-{Guid.NewGuid():N}.sqlite3"), Replay.Owner));
+            session = new(stress: true);
+            return;
+        }
+        if (NSProcessInfo.ProcessInfo.Arguments.Contains("--live-smoke"))
+        {
+            var temporary = Path.Combine(Path.GetTempPath(), $"QueueCanary-test-{Guid.NewGuid():N}.sqlite3");
+            session = new(historyFor: key => new UsageStore(temporary, key));
             return;
         }
         var defaults = NSUserDefaults.StandardUserDefaults;
-        const string watchKey = "QueueCanary.Watched.v1";
-        var values = defaults.StringForKey(PreferencesKey)?.Split(',');
-        ReferenceLimits? saved = null;
-        if (values is [var mac, var total, var otherMac, var otherTotal, var scope] &&
-            int.TryParse(mac, out var m) && int.TryParse(total, out var t) &&
-            int.TryParse(otherMac, out var om) && int.TryParse(otherTotal, out var ot))
-            saved = new(m, t, om, ot, scope == "1");
-        session = new(saved, value => defaults.SetString(
-            $"{value.Macs},{value.Hosted},{value.ContributorMacs},{value.ContributorHosted},{(value.IncludePublic ? 1 : 0)}",
-            PreferencesKey), new UsageStore(Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library",
-                "Application Support", "QueueCanary", "history.sqlite3"), Replay.Owner),
-            defaults.StringForKey(watchKey)?.Split(','),
-            ids => defaults.SetString(string.Join(",", ids), watchKey));
+        var profiles = new ProfileStore(defaults.StringForKey, (key, value) => defaults.SetString(value, key));
+        var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library",
+            "Application Support", "QueueCanary", "history.sqlite3");
+        session = new(profiles, key => new UsageStore(path, key));
     }
+
     private NSStatusItem status = null!;
     private NSPopover? popover;
     private NSObject? closeObserver;

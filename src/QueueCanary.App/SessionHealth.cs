@@ -29,7 +29,6 @@ public sealed partial class MonitorSession
     private readonly CountedApi api;
     private readonly StateSource<SessionHealth> health = new(new(Now, 0, 0, 0, 0, 0, 0, 0, 0));
     public IOahuState<SessionHealth> Health => health;
-    private readonly Action<string[]>? saveWatchlist;
     private readonly bool stress;
     private int rateLimitedUntil;
     private bool suspended;

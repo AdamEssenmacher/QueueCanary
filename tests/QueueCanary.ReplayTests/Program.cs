@@ -53,19 +53,25 @@ Console.WriteLine("PASS 60-second replay, owner isolation, stable keys, stale re
 
 await ActionsFixtures.Run();
 await OwnerFixtures.Run();
+await ProfileFixtures.Run();
 HistoryFixtures.Run();
 if (args.Contains("--live"))
 {
-    var feed = new ActionsFeed(new GitHubCli(), TimeProvider.System);
-    var watchlist = Replay.Projects.Where(p => p.Watched).Select(ProjectSample.Empty).ToArray();
-    var result = await feed.RefreshAsync(Replay.Owner, watchlist, CancellationToken.None);
+    var api = new GitHubCli();
+    var account = await GitHubAccount.ReadAsync(api, default);
+    var profile = ProfileStore.InMemory().Load(account) ?? ProfileStore.Seed(account,
+        await new OwnerDiscovery(api, TimeProvider.System).ListAsync(account.Login, account.Login, [], default));
+    var feed = new ActionsFeed(api, TimeProvider.System);
+    var watchlist = profile.Projects.Select(ProjectSample.Empty).ToArray();
+    var result = await feed.RefreshAsync(account.Login, watchlist, default);
+    Check(await GitHubAccount.ReadAsync(api, default) == account, "Account unchanged");
     foreach (var project in result)
     {
         Console.WriteLine($"{project.Project.Name} {project.Error} {project.Active.Length} active runs, {project.Jobs.Length} jobs, {project.Waiting.Length} waiting runs");
         foreach (var liveJob in project.Jobs.Where(j => j.Status != JobStatus.Completed).Take(10))
             Console.WriteLine($"{liveJob.Id} {liveJob.Status} {liveJob.Runner} {liveJob.Labels}");
     }
-    Check(result.Length == 4 && result.All(p => p.Fresh), "All live reads succeeded");
+    Check(result.Length == watchlist.Length && result.All(p => p.Fresh), "All live reads succeeded");
     Check(result.All(p => p.Jobs.All(j => j.Url.StartsWith("https://github.com/"))), "GitHub job links");
     Console.WriteLine("PASS live GitHub CLI reads");
 }

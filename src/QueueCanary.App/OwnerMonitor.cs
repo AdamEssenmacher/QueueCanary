@@ -14,8 +14,6 @@ public sealed partial class MonitorSession
     private readonly OwnerDiscovery discovery;
     private readonly StateSource<Coverage> coverage;
     public IOahuState<Coverage> Coverage => coverage;
-    private ReferenceLimits limits;
-    private readonly Action<ReferenceLimits>? persist;
     private readonly Dictionary<string, string> issues = [];
     private readonly Dictionary<string, ProjectSample[]> background = [];
     private CancellationTokenSource? scan;
@@ -23,35 +21,32 @@ public sealed partial class MonitorSession
     private int nextScan;
     private int retryScan;
 
-    public MonitorSession(ReferenceLimits? initial = null, Action<ReferenceLimits>? save = null, IUsageStore? store = null,
-        string[]? watchlist = null, Action<string[]>? saveWatchlist = null, bool stress = false, IGitHubApi? source = null)
+    public MonitorSession(ProfileStore? profiles = null, Func<string, IUsageStore>? historyFor = null,
+        bool stress = false, IGitHubApi? source = null)
     {
+        this.profiles = profiles ?? ProfileStore.InMemory();
+        this.historyFor = historyFor;
         api = new(source ?? new GitHubCli());
         feed = new(api, TimeProvider.System);
         discovery = new(api, TimeProvider.System);
         this.stress = stress;
-        this.saveWatchlist = saveWatchlist;
-        if (watchlist != null && enabled.Overlaps(watchlist)) enabled.IntersectWith(watchlist);
-        limits = initial is { Valid: true } ? initial : new();
-        persist = save;
-        storage = store;
         coverage = new(BuildCoverage([]));
         sample = new(Frame(0, 0, true));
     }
 
     public void Configure(ReferenceLimits value)
     {
-        if (!connection.Current.Live) return;
-        if (!value.Valid || value == limits) return;
-        bool scopeChanged = value.IncludePublic != limits.IncludePublic;
-        limits = value;
-        persist?.Invoke(value);
+        if (profile == null) return;
+        if (!value.Valid || value == Limits) return;
+        bool scopeChanged = value.IncludePublic != Limits.IncludePublic;
+        profile = profile with { Limits = value };
+        profiles.Save(profile);
         bool continueScan = scan != null || nextScan == 0;
         if (scopeChanged)
         {
             CancelScan();
-            background.Remove(Replay.Plugin.Owner);
-            issues.Remove(Replay.Plugin.Owner);
+            background.Remove(Contributor);
+            issues.Remove(Contributor);
             if (value.IncludePublic || continueScan) nextScan = 0;
         }
         Publish(false);
@@ -77,18 +72,18 @@ public sealed partial class MonitorSession
     // Separate cancellation and scheduling let the watched feed publish mid-scan.
     public void ScanOwners()
     {
-        if (suspended || !connection.Current.Live || scan != null || Now < retryScan || connection.Current.Updated == 0) return;
+        if (suspended || profile == null || scan != null || Now < retryScan || connection.Current.Updated == 0) return;
         scan = new CancellationTokenSource();
         nextScan = 0;
         Publish(false);
-        _ = Discover(scan);
+        _ = Discover(scan, profile.Account);
     }
 
-    private async Task Discover(CancellationTokenSource operation)
+    private async Task Discover(CancellationTokenSource operation, GitHubAccount account)
     {
         var token = operation.Token;
         var watched = samples.Select(s => s.Project).ToArray();
-        string[] owners = limits.IncludePublic ? [Replay.Owner, Replay.Plugin.Owner] : [Replay.Owner];
+        string[] owners = Limits.IncludePublic && Contributor != "" ? [Login, Contributor] : [Login];
         try
         {
             foreach (var owner in owners)
@@ -96,8 +91,8 @@ public sealed partial class MonitorSession
                 try
                 {
                     await CheckBudget(token);
-                    var inventory = await Task.Run(() => discovery.ListAsync(Replay.Owner, owner, watched, token), token);
-                    token.ThrowIfCancellationRequested();
+                    var inventory = await Task.Run(() => discovery.ListAsync(account.Login, owner, watched, token), token);
+                    await VerifyIdentity(account, token);
                     var prior = background.GetValueOrDefault(owner, []).ToDictionary(p => p.Project.Id,
                         StringComparer.OrdinalIgnoreCase);
                     var current = inventory.Select(p => prior.TryGetValue(p.Id, out var old) && p == old.Project
@@ -129,6 +124,7 @@ public sealed partial class MonitorSession
                                 for (int i = 0; i < retry.Length; i++) result[retry[i]] = retried[i];
                             }
                         }
+                        await VerifyIdentity(account, token);
                         for (int i = 0; i < indices.Length; i++) current[indices[i]] = result[i];
                         processed += result.Length;
                         Publish(false);
@@ -138,6 +134,12 @@ public sealed partial class MonitorSession
                             throw new FeedException("Rate limited");
                         }
                     }
+                }
+                catch (AccountChangedException)
+                {
+                    token.ThrowIfCancellationRequested();
+                    SetLive(true);
+                    return;
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
@@ -193,8 +195,8 @@ public sealed partial class MonitorSession
     }
 
     private Coverage BuildCoverage(ProjectSample[] sources) => new(
-        Summarize(Replay.Owner, sources, limits.Macs, limits.Hosted, issues.GetValueOrDefault(Replay.Owner, "")),
-        Summarize(Replay.Plugin.Owner, sources, limits.ContributorMacs, limits.ContributorHosted,
-            issues.GetValueOrDefault(Replay.Plugin.Owner, "")),
-        limits.IncludePublic, scan != null, retryScan, budget?.Remaining ?? -1, budget?.Reset ?? 0);
+        Summarize(Login, sources, Limits.Macs, Limits.Hosted, issues.GetValueOrDefault(Login, "")),
+        Summarize(Contributor, sources, Limits.ContributorMacs, Limits.ContributorHosted,
+            issues.GetValueOrDefault(Contributor, "")),
+        Limits.IncludePublic, scan != null, retryScan, budget?.Remaining ?? -1, budget?.Reset ?? 0);
 }

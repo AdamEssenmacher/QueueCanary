@@ -10,11 +10,11 @@ cd QueueCanary
 ./scripts/mac.sh run
 ```
 
-**Milestone 5 · Daily-use build.** Monitor OAHU, Peerless, GoogleApisForiOSComponents and Plugin.Firebase through the existing GitHub CLI login. Background discovery checks other accessible repositories owned by AdamEssenmacher. See the [implementation plan](docs/plan.md).
+**Milestone 6 · Account profiles.** Live mode follows the active GitHub CLI account. The [profile design](docs/monitoring-profiles.md) covers upgrades and account switching. See the [roadmap](https://github.com/AdamEssenmacher/QueueCanary/milestones) and [original implementation plan](docs/plan.md).
 
 ## Try the Mac app
 
-The installed build opens in live mode and expects the maintainer’s GitHub account. For other accounts, use the offline demo above.
+The installed build opens in live mode. Choose **Switch to demo** to use the synthetic data at any time.
 
 Use an Apple silicon Mac with macOS 14 or later, .NET 11 SDK (see `global.json`), its macOS workload, and the corresponding Xcode selected. The first build needs NuGet access unless packages are cached. Run these commands from the repository root.
 
@@ -24,7 +24,7 @@ git submodule update --init --recursive
 open "$HOME/Applications/QueueCanary.app"
 ```
 
-Live mode uses the active github.com account in `gh` and expects `AdamEssenmacher` for this developer profile. The app looks for GitHub CLI at `/opt/homebrew/bin/gh`, `/usr/local/bin/gh` or `/usr/bin/gh`. It runs read-only `gh api` requests. The CLI handles credentials. QueueCanary never requests a token.
+Live mode uses the active github.com account in `gh`. The app looks for GitHub CLI at `/opt/homebrew/bin/gh`, `/usr/local/bin/gh` or `/usr/bin/gh`. It runs read-only `gh api` requests. The CLI handles credentials. QueueCanary never requests a token.
 
 The local installer builds Release, checks the signature and installs into `~/Applications`. Quit QueueCanary with ⌘Q before updating. The installer keeps the previous bundle in `artifacts/previous.*`. No login item or notification permission is needed. Launching the installed app opens the live dashboard and uses your saved limits, watchlist and window frame.
 
@@ -54,21 +54,25 @@ Choose **Usage history** in the live sidebar. Start with **Hosted macOS**, then 
 - **Full periods** counts separate stretches at or above that reference in the window. A sustained stretch counts once. **Peak running** uses the highest complete sample. One sample alone can establish a peak but cannot establish a duration.
 - **Gaps** appear on sleep, restart, account or watchlist changes, failed capacity checks and long gaps between samples. Capacity uses all successfully covered repositories for that owner, including background activity. Discovery and polling times differ. Contributor visibility remains partial.
 - **Queue waits** summarize standard hosted jobs in watched repositories by start time. For each job, the estimated wait runs from the first continuous observation of queued status to GitHub’s reported start. A job can have been queued longer. Jobs that start between checks without ever being observed queued are absent. Cancelled, skipped, interrupted and ongoing waits are excluded. Median and nearest-rank 95th percentile are shown alongside the count and maximum. Still-waiting jobs appear separately.
-- The database is local at `~/Library/Application Support/QueueCanary/history.sqlite3`. It keeps up to seven days of timestamped capacity readings, references, owner and profile identifiers, and watched job timing records with numeric IDs and repository display names. No workflow, branch or job titles, logs or credentials are saved. Records expire on the next write. **Usage history → … → Clear saved history** removes the current profile’s stored observations for both owners after confirmation. Monitoring continues.
+- The database is local at `~/Library/Application Support/QueueCanary/history.sqlite3`. It keeps up to seven days of timestamped capacity readings, references, owner and profile identifiers, and watched job timing records with numeric IDs and repository display names. No workflow, branch or job titles, logs or credentials are saved. Records expire on the next write. **Usage history → … → Clear saved history** removes the current profile’s stored observations for all owners after confirmation. Monitoring continues.
 - New installations start collecting when live mode runs. No historical data is reconstructed. Closing the dashboard leaves recording active. Quit the menu bar app or switch to the offline demo to stop recording.
 
 ### Capacity and reference limits
 
-1. Open **Limits** (Command-comma) and edit **Hosted macOS** and **All hosted**. Both are positive whole numbers up to 100,000. Mac jobs use both pools, so the Mac reference cannot exceed the total. Choose **Save** to update the current estimate across the window, status item and popover. This changes only QueueCanary. The developer profile starts at 5 Macs and 20 total. Counts above either reference remain visible.
-2. Use the owner picker to compare independent estimates. Choosing a repository selects its owner. The menu bar always shows AdamEssenmacher. TobiasBuchholz starts with Plugin.Firebase and unknown limits. Enter optional references or opt in to checking other public repositories for that owner. Their coverage is always partial.
-3. Click the repository count or open **Limits → Repository coverage** for the source list, sample ages, errors, API budget and **Check now**. Only accessible owned repositories are counted. Private repositories accessible to the signed-in account can appear in the local UI. The list is discovered in memory. The reference values, public discovery preference, watchlist and window frame persist in macOS user defaults.
+1. Open **Limits** (Command-comma) and edit **Hosted macOS** and **All hosted**. Both are positive whole numbers up to 100,000. Mac jobs use both pools, so the Mac reference cannot exceed the total. Choose **Save** to update the current estimate across the window, status item and popover. This changes only QueueCanary. New profiles start at 5 Macs and 20 total. Counts above either reference remain visible.
+2. For profiles with a contributor repository, use the owner picker to compare independent estimates. Choosing a repository selects its owner. The menu bar shows the signed-in owner. In the original profile, TobiasBuchholz starts with Plugin.Firebase and unknown limits. Enter optional references or opt in to checking other public repositories for that owner. Their coverage is always partial.
+3. Click the repository count or open **Limits → Repository coverage** for the source list, sample ages, errors, API budget and **Check now**. Only accessible owned repositories are counted. Private repositories accessible to the signed-in account can appear in the local UI. The background inventory stays in memory. macOS user defaults store the starting repository names, watchlist, references and discovery preference per account. The window frame is shared.
 4. Expand **Other repositories** to see active jobs outside the watchlist. Counts estimate observed standard hosted jobs, excluding explicit self-hosted and unknown runners. The oldest sample age describes the selected owner's estimate. Different repositories are read at different times.
 
 ### Live mode
 
+The original account keeps OAHU, Peerless, GoogleApisForiOSComponents and Plugin.Firebase, its saved selection, limits and history. Other accounts start with up to four owned repositories in alphabetical order, including accessible private repositories. This initial list persists. The [repository picker](https://github.com/AdamEssenmacher/QueueCanary/issues/5) will support adding other repositories. If you own none, the app offers retry and demo mode.
+
+To change accounts, run `gh auth switch --hostname github.com` in Terminal, then press ⌘R. Each profile uses its own preferences and history partition keyed to the GitHub account ID. QueueCanary checks the account again before publishing refreshed data. If the identity changes mid-refresh, retry to connect to the new account.
+
 - Select a repository, job status or runner filter. Select a job and press Return or **Open on GitHub** to open the exact job. Runs without job records appear separately in the workflows menu. Watched repositories include jobs in active attempts, the newest completed run among the latest ten, and newly finished attempts for a final refresh. Other sources contribute active jobs only.
-- **Watchlist** toggles the four preset repositories and remembers the selection. Removing an owned repository moves it into background discovery. The longest observed wait and watched queue count in the menu bar stay focused on watched projects.
-- Queue age starts at the first continuous observation. Missing samples interrupt the clock. A failed refresh retains existing rows, marks them stale, excludes them from fresh estimates and labels incomplete coverage. An owner with no successful observations shows unknown usage. The live history and the synthetic replay use separate data sources.
+- **Watchlist** toggles the profile’s starting repositories and remembers the selection. Removing an owned repository moves it into background discovery. The longest observed wait and watched queue count in the menu bar stay focused on watched projects.
+- Queue age starts at the first continuous observation. Missing samples interrupt the clock. A failed repository read retains existing rows, marks them stale, excludes them from fresh estimates and labels incomplete coverage. If the account cannot be verified, live rows and history are hidden until reconnection. An owner with no successful observations shows unknown usage. The live history and the synthetic replay use separate data sources.
 - **Refresh** or Command-R checks now. Automatic checks wait 30 seconds after a refresh with a visible window or popover, and 120 seconds while hidden. Waiting, pending and requested run searches use a slower cadence. Requests are coalesced and failures back off. Closing the window keeps polling. Switch to demo or quit to stop.
 - Background scans check queued and in-progress runs about every ten minutes, with up to two repositories in parallel. The client checks the remaining core API budget before discovery and between batches of eight repositories. It defers background work below 20% of the hourly budget or 100 requests, whichever is higher, and slows watched polling to five minutes until reset. The next watched refresh can restart discovery.
 - Detailed job rows stay in memory. Wake triggers a fresh check and leaves a gap across sleep. Retry bypasses ordinary backoff while respecting rate-limit cooldowns. Reopening the app reuses the current instance. Choose **Connect with gh** in the demo to resume live monitoring.
@@ -90,7 +94,7 @@ For Rider, run `./scripts/mac.sh prepare` once and open `QueueCanary.slnx`. Repe
 | Command | Purpose |
 |---|---|
 | `dotnet run --project tests/QueueCanary.ReplayTests` | Check every second of the replay, owner isolation, stable keys, stale samples, controls, GitHub API fixtures and temporary SQLite storage. |
-| `dotnet run --project tests/QueueCanary.ReplayTests -- --live` | Run the offline suite and read all four repositories through GitHub CLI. |
+| `dotnet run --project tests/QueueCanary.ReplayTests -- --live` | Run the offline suite and read the active account’s initial repositories through GitHub CLI. This manual check ignores saved settings. |
 | `./scripts/mac.sh live-smoke` | Scan owned repositories, change the Mac reference to 8 in isolated preferences, check two live refreshes, exercise history filters with temporary storage and verify the timer in demo mode. |
 | `./scripts/mac.sh build` | Build and verify the local signature without launching. |
 | `./scripts/mac.sh smoke` | Replay 100 jobs across 50 popover cycles in light and dark appearances. Verify selection, app menus and dashboard reopening. |

@@ -97,7 +97,7 @@ struct Dashboard: View {
                 if scope == "@history" { scope = "" }
                 DispatchQueue.main.async { searching = true }
                 return
-            case "@settings": settings = true; return
+            case "@settings": settings = !sample.owner.isEmpty; return
             case "@diagnostics": diagnostics = true; return
             default: break
             }

@@ -14,7 +14,7 @@ struct MonitorScreen: View {
 
     var body: some View {
         Group {
-            if model.expanded { Dashboard(model: model) }
+            if model.expanded { Dashboard(model: model).id(model.sample.owner) }
             else { CanaryPopover(model: model) }
         }
         .background(Color(nsColor: .windowBackgroundColor))

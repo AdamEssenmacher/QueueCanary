@@ -13,7 +13,12 @@ public sealed partial class MonitorSession
     private readonly StateSource<Connection> connection = new(new(false, false, 0, "", true, 0, default));
     public IOahuState<Connection> Connection => connection;
     private readonly ActionsFeed feed;
-    private readonly HashSet<string> enabled = Replay.Projects.Where(p => p.Watched).Select(p => p.Id).ToHashSet();
+    private readonly ProfileStore profiles;
+    private readonly Func<string, IUsageStore>? historyFor;
+    private MonitoringProfile? profile;
+    private string Login => profile?.Account.Login ?? "";
+    private string Contributor => profile?.Contributor ?? "";
+    private ReferenceLimits Limits => profile?.Limits ?? new();
     private ProjectSample[] samples = [];
     private CancellationTokenSource? request;
     private int lastAttempt;
@@ -30,39 +35,72 @@ public sealed partial class MonitorSession
     public void SetLive(bool live)
     {
         Stop();
-        BreakHistory();
-        report.Set(EmptyReport(filter));
-        Navigate("");
-        failures = 0;
-        lastAttempt = 0;
-        samples = [];
-        ResetCoverage();
+        ResetProfile();
+        failures = lastAttempt = 0;
         if (!live)
         {
-            connection.Set(new(false, false, 0, "", true, 0, default));
-            history.Set(Replay.History().ToOahuList());
-            sample.Set(Frame(sample.Current.Tick + 1, 0, true));
+            ShowReplay();
             return;
         }
 
         history.Set(default);
-        samples = Replay.Projects.Where(p => p.Watched && enabled.Contains(p.Id)).Select(ProjectSample.Empty).ToArray();
-        connection.Set(new(true, false, 0, "", false, 0, default));
+        connection.Set(new(true, false, 0, "", false, rateLimitedUntil, default));
+        Publish(false);
+        Refresh();
+    }
+
+    private void ResetProfile()
+    {
+        profile = null;
+        storage = null;
+        samples = [];
+        budget = null;
+        retryScan = 0;
+        clearedAt = 0;
+        BreakHistory();
+        filter = DefaultFilter;
+        report.Set(EmptyReport(filter));
+        Navigate("");
+        ResetCoverage();
+    }
+
+    private async Task Activate(GitHubAccount account, CancellationToken token)
+    {
+        ResetProfile();
+        connection.Set(new(true, true, 0, "", false, 0, default));
+        Publish(false);
+        var next = profiles.Load(account);
+        if (next == null)
+        {
+            var inventory = await discovery.ListAsync(account.Login, account.Login, [], token);
+            await VerifyIdentity(account, token);
+            next = ProfileStore.Seed(account, inventory);
+            profiles.Save(next);
+        }
+        profile = next;
+        storage = historyFor?.Invoke(next.HistoryKey);
+        filter = new(account.Login, true, 1);
+        report.Set(EmptyReport(filter));
+        samples = next.Projects.Where(p => next.Watched.Contains(p.Id)).Select(ProjectSample.Empty).ToArray();
         Publish(false);
         UpdateHistory();
-        Refresh();
+    }
+
+    private async Task VerifyIdentity(GitHubAccount account, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var current = await GitHubAccount.ReadAsync(api, token);
+        token.ThrowIfCancellationRequested();
+        if (current != account) throw new AccountChangedException();
     }
 
     public void ToggleProject(string id)
     {
-        if (!connection.Current.Live || !Replay.Projects.Any(p => p.Id == id && p.Watched)) return;
-        if (enabled.Contains(id))
-        {
-            if (enabled.Count == 1) return;
-            enabled.Remove(id);
-        }
-        else enabled.Add(id);
-        saveWatchlist?.Invoke(enabled.Order().ToArray());
+        if (profile == null || !profile.Projects.Any(p => p.Id == id)) return;
+        var enabled = profile.Watched.ToHashSet();
+        if (!enabled.Add(id)) enabled.Remove(id);
+        if (enabled.Count == 0) return;
+        profiles.Save(profile with { Watched = enabled.Order().ToArray() });
         SetLive(true);
     }
 
@@ -77,14 +115,17 @@ public sealed partial class MonitorSession
 
     private async Task Fetch(CancellationTokenSource operation)
     {
-        var prior = samples;
+        var token = operation.Token;
         try
         {
-            // The owning AppKit synchronization context receives the completed snapshot.
-            var result = await Task.Run(() => feed.RefreshAsync(Replay.Owner, prior, operation.Token));
-            if (request != operation) return;
-            if (result.Any(s => s.Error.StartsWith("Switch gh", StringComparison.Ordinal)))
-                ResetCoverage();
+            var account = await GitHubAccount.ReadAsync(api, token);
+            token.ThrowIfCancellationRequested();
+            if (profile?.Account != account) await Activate(account, token);
+            token.ThrowIfCancellationRequested();
+            var prior = samples;
+            var result = await Task.Run(() => feed.ReadWatchedAsync(prior, token), token);
+            // gh can switch identities while the individual CLI requests are in flight.
+            await VerifyIdentity(account, token);
             MeasureRefresh(prior, result);
             samples = result;
             Publish(true);
@@ -92,6 +133,17 @@ public sealed partial class MonitorSession
             if (Now >= nextScan && samples.Any(s => s.Fresh)) ScanOwners();
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            if (request != operation) return;
+            ResetProfile();
+            string issue = error is FeedException or AccountChangedException ? error.Message : "Cannot load GitHub profile";
+            lastAttempt = Now;
+            failures = Math.Min(failures + 1, 5);
+            rateLimitedUntil = issue == "Rate limited" ? Now + 300 : 0;
+            connection.Set(new(true, false, 0, issue, false, Math.Max(Now + (15 << failures), rateLimitedUntil), default));
+            Publish(false);
+        }
         finally
         {
             if (request == operation) request = null;
@@ -136,7 +188,7 @@ public sealed partial class MonitorSession
 
         var byProject = all.ToDictionary(s => s.Project);
         jobs.Reconcile(rows.Select(j => ToRow(j, byProject[j.Project])));
-        projects.Reconcile(Replay.Projects.Where(p => p.Watched).Concat(others.Select(s => s.Project)).Select(p =>
+        projects.Reconcile((profile?.Projects ?? []).Concat(others.Select(s => s.Project)).Select(p =>
         {
             var source = byProject.GetValueOrDefault(p);
             return new ProjectRow(Key(p), p.Owner, p.Name, p.Watched && source != null,
@@ -148,8 +200,8 @@ public sealed partial class MonitorSession
         health.Set(health.Current with { Requests = api.Requests, Failures = api.Failures, RateLimitedUntil = rateLimitedUntil });
         connection.Set(new(true, !finished && request != null && connection.Current.Refreshing,
             updated, issue, usage.Checked > 0, retry, waits));
-        sample.Set(new(sample.Current.Tick + 1, now, false, Replay.Owner, usage.Macs, limits.Macs, usage.Hosted,
-            limits.Hosted, usage.Queued, usage.MacQueued, rows.Count(j => j.Project.Watched && j.Status == JobStatus.Queued), 0));
+        sample.Set(new(sample.Current.Tick + 1, now, false, Login, usage.Macs, Limits.Macs, usage.Hosted,
+            Limits.Hosted, usage.Queued, usage.MacQueued, rows.Count(j => j.Project.Watched && j.Status == JobStatus.Queued), 0));
     }
 
     private static string Key(Repository p) => p.Watched ? p.Id : $"{p.Owner}/{p.Id}";
