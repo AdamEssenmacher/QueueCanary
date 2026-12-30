@@ -239,9 +239,46 @@ internal static partial class ProfileFixtures
         await Refresh(seventh);
         Check(flaky.Load(clock.Seconds).Runs.Single() is { Run.Id: 3, Jobs.Length: 1 }, "Save it once the disk recovers");
 
+        // A run deleted on GitHub leaves the change, the database and later sessions.
+        api.Runs = [new(4, "topic", null, Sha: "same"), new(5, "topic", null, Sha: "same", Flow: 2)];
+        await Refresh(seventh);
+        clock.Advance(60);
+        api.Finish(4, "failure");
+        await Refresh(seventh);
+        api.Finish(5, "success");
+        clock.Advance(121);
+        await Refresh(seventh);
+        Check(Topic(seventh) is { Status: "Failed" } && flaky.Load(clock.Seconds).Runs.Any(r => r.Run.Id == 4), "The failure is saved");
+        api.Hidden.Add(4);
+        api.Deleted.Add(4);
+        flaky.FailAppends = true;
+        clock.Advance(121);
+        await Refresh(seventh);
+        Check(Topic(seventh) is { Status: "Passed" } && Completed(seventh).SequenceEqual(["Job 3", "Job 5"]), "A deleted run stops deciding the result");
+        flaky.FailAppends = false;
+        clock.Advance(121);
+        await Refresh(seventh);
+        Check(flaky.Load(clock.Seconds).Runs.All(r => r.Run.Id != 4), "A deleted run leaves the database once it can be written");
+
+        // A clear the disk refuses stays visible and is retried, even across an account switch.
+        flaky.FailClears = true;
+        seventh.ClearHistory();
+        await Quiet(seventh);
+        await Refresh(seventh);
+        Check(seventh.Report.Current.Error.StartsWith("Could not clear history") && Contains(path, "Title 5"),
+            "A later refresh does not hide a failed clear");
+        api.Account = Other;
+        await Refresh(seventh);
+        api.Account = Original;
+        api.Hidden.Add(5);
+        flaky.FailClears = false;
+        await Refresh(seventh);
+        Check(seventh.Changes.Items.Count == 0 && seventh.Report.Current.Error == "" && !Contains(path, "Title 5") && flaky.Load(clock.Seconds) is { Runs.Length: 0, ClearedAt: > 0 },
+            "The clear finishes before anything is restored");
+
         seventh.SetLive(false);
         Check(seventh.Changes.Items.Any(c => c.Name == "#1093") && seventh.Changes.Items.All(c => c.Title != "Title 3"), "The demo never shows saved changes");
-        Console.WriteLine("PASS restarts, reruns, closed pull requests, account switches, clearing and disk errors keep the right changes");
+        Console.WriteLine("PASS restarts, reruns, closed pull requests, account switches, clearing, deleted runs and disk errors keep the right changes");
 
         async Task Refresh(MonitorSession s) { s.Refresh(true); await Quiet(s); }
         static async Task Quiet(MonitorSession s)
@@ -269,11 +306,11 @@ internal static partial class ProfileFixtures
     private sealed class FlakyStore(IUsageStore inner) : IUsageStore
     {
         public int FailLoads;
-        public bool FailAppends;
+        public bool FailAppends, FailClears;
         public ManualResetEventSlim? LoadGate;
         public void Append(HistoryBatch batch) { if (FailAppends) throw new IOException("full"); inner.Append(batch); }
         public HistoryData Read(string owner, bool mac, int from, int to) => inner.Read(owner, mac, from, to);
-        public void Clear(int at) => inner.Clear(at);
+        public void Clear(int at) { if (FailClears) throw new IOException("locked"); inner.Clear(at); }
         public SavedActivity Load(int now)
         {
             LoadGate?.Wait(TimeSpan.FromSeconds(10));
@@ -282,7 +319,8 @@ internal static partial class ProfileFixtures
         public void Mark(Alert alert) => inner.Mark(alert);
     }
 
-    private sealed record ApiRun(long Id, string Branch, string? Conclusion, int Attempt = 1, int Pull = 0, int Updated = 0);
+    private sealed record ApiRun(long Id, string Branch, string? Conclusion, int Attempt = 1, int Pull = 0, int Updated = 0,
+        string Sha = "", int Flow = 1);
 
     /// One repository with runs that can leave the recent page.
     private sealed class MemoryApi(MemoryClock clock) : IGitHubApi
@@ -290,6 +328,7 @@ internal static partial class ProfileFixtures
         public GitHubAccount Account = Original;
         public ApiRun[] Runs = [];
         public readonly HashSet<long> Hidden = [];
+        public readonly HashSet<long> Deleted = [];
         public bool WithoutJobs;
         public void Finish(long id, string conclusion) =>
             Runs = Runs.Select(r => r.Id == id ? r with { Conclusion = conclusion, Updated = clock.Seconds } : r).ToArray();
@@ -306,8 +345,8 @@ internal static partial class ProfileFixtures
             if (!path.Contains("/oahu/actions/")) return Json(new { total_count = 0, workflow_runs = Array.Empty<object>() });
             object Run(ApiRun r) => new
             {
-                id = r.Id, run_attempt = r.Attempt, run_number = (int)r.Id, workflow_id = 1, name = "CI", head_branch = r.Branch,
-                head_sha = $"sha{r.Id}", status = r.Conclusion == null ? "in_progress" : "completed", conclusion = r.Conclusion,
+                id = r.Id, run_attempt = r.Attempt, run_number = (int)r.Id, workflow_id = r.Flow, name = "CI", head_branch = r.Branch,
+                head_sha = r.Sha.Length > 0 ? r.Sha : $"sha{r.Id}", status = r.Conclusion == null ? "in_progress" : "completed", conclusion = r.Conclusion,
                 @event = r.Branch == "main" ? "push" : "pull_request", display_title = $"Title {r.Id}",
                 actor = new { login = Original.Login }, head_repository = new { full_name = "AdamEssenmacher/oahu" },
                 repository = new { id = 1 }, created_at = "2026-12-30T11:50:00Z", updated_at = Time(r.Updated),
@@ -321,6 +360,7 @@ internal static partial class ProfileFixtures
             if (path.EndsWith("runs?per_page=10"))
                 return Json(new { workflow_runs = Runs.Where(r => !Hidden.Contains(r.Id)).OrderByDescending(r => r.Id).Select(Run).ToArray() });
             var run = Runs.Single(r => path.Contains($"/runs/{r.Id}/") || path.EndsWith($"/runs/{r.Id}"));
+            if (Deleted.Contains(run.Id)) throw new FeedException("Access unavailable");
             if (!path.Contains("/jobs?")) return Json(Run(run));
             if (WithoutJobs) return Json(new { total_count = 0, jobs = Array.Empty<object>() });
             return Json(new { total_count = 1, jobs = new[] { new { id = run.Id * 100 + run.Attempt, name = $"Job {run.Id}",

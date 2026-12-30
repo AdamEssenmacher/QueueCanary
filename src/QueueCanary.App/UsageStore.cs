@@ -9,6 +9,8 @@ public sealed record WatchedSample(string Owner, string Project, int Observed, J
 public sealed record HistoryBatch(int At, string Session, CapacitySample[] Owners, WatchedSample[]? Watched)
 {
     public SavedRun[] Finished { get; init; } = [];
+    /// Runs deleted on GitHub.
+    public long[] Deleted { get; init; } = [];
 }
 public sealed record HistoryData(Observation[] Observations, ObservedWait[] Waits);
 
@@ -134,6 +136,11 @@ public sealed partial class UsageStore(string path, string account) : IUsageStor
 
         // The seven-day retention promise also covers profiles that stop polling.
         foreach (var run in batch.Finished) Save(Write, run);
+        foreach (long run in batch.Deleted)
+            Write("""
+                DELETE FROM saved_runs WHERE account=$account AND run=$run;
+                DELETE FROM saved_jobs WHERE account=$account AND run=$run;
+                """, ("run", run));
         Write(ExpireAll, ("cutoff", batch.At - HistoryAnalysis.Retention));
         tx.Commit();
     }

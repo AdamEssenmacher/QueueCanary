@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using AdamE.Oahu;
 using QueueCanary.Core;
 
@@ -22,6 +23,22 @@ public sealed partial class MonitorSession
     private int clearedAt;
     private Task storageWork = Task.CompletedTask;
     public Task PendingHistory => storageWork;
+    // Clears the disk refused, by history partition. They outlast an account switch
+    // and run before anything else touches that partition.
+    private readonly ConcurrentDictionary<string, int> failedClears = [];
+    private string HistoryKey => profile?.HistoryKey ?? "";
+
+    private void RetryClear(IUsageStore store, string key)
+    {
+        if (failedClears.TryGetValue(key, out int at)) Clear(store, key, at);
+    }
+
+    private void Clear(IUsageStore store, string key, int at)
+    {
+        failedClears[key] = at;
+        store.Clear(at);
+        failedClears.TryRemove(key, out _);
+    }
 
     private static HistoryReport EmptyReport(HistoryFilter choice, string error = "") =>
         new(choice, 0, 0, 0, 0, 0, 0, 0, 0, default, new("", 0, 0, 0, 0), default, error);
@@ -65,7 +82,7 @@ public sealed partial class MonitorSession
                 s.Observed, s.Jobs.Where(j => j.Status != JobStatus.Queued || j.Since >= clearedAt).ToArray())).ToArray()
             : null;
         UpdateHistory(new(now, historySession, Contributor.Length == 0 ? [personal] : [personal, contributor], readings)
-            { Finished = TakeUnsaved() });
+            { Finished = TakeUnsaved(), Deleted = deleted.ToArray() });
     }
 
     private static HistoryReport BuildReport(IUsageStore store, HistoryFilter choice, int now)
@@ -94,9 +111,11 @@ public sealed partial class MonitorSession
         var choice = filter;
         int sequence = ++requestNumber;
         int now = Now, version = memoryVersion, cleared = clearedAt;
+        string key = HistoryKey;
         var next = storageWork.ContinueWith(_ =>
         {
-            if (clear) store.Clear(cleared);
+            if (clear) Clear(store, key, cleared);
+            else RetryClear(store, key);
             if (batch != null) store.Append(batch);
             return BuildReport(store, choice, now);
         }, TaskScheduler.Default);
@@ -106,7 +125,7 @@ public sealed partial class MonitorSession
         catch (Exception)
         {
             PutBack(batch, version);
-            value = EmptyReport(choice, clear ? "Could not clear history." : "Local history unavailable. Check storage access.");
+            value = EmptyReport(choice, failedClears.ContainsKey(key) ? "Could not clear history. QueueCanary will keep trying." : "Local history unavailable. Check storage access.");
         }
         if (sequence == requestNumber && connection.Current.Live) report.Set(value);
     }

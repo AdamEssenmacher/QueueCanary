@@ -12,6 +12,8 @@ public sealed partial class MonitorSession
     private readonly Dictionary<(AlertKind, long, int), Alert> alerts = [];
     // Runs to include in the next write. A failed write puts them back.
     private readonly HashSet<long> unsaved = [];
+    // Runs deleted on GitHub this session. Every write removes them, so a failed one needs no retry.
+    private readonly HashSet<long> deleted = [];
     private int memoryVersion;
     private bool recalled, recalling;
 
@@ -21,6 +23,7 @@ public sealed partial class MonitorSession
         memory.Clear();
         alerts.Clear();
         unsaved.Clear();
+        deleted.Clear();
         recalled = recalling = false;
     }
 
@@ -32,7 +35,12 @@ public sealed partial class MonitorSession
         if (store == null || recalled || recalling) return;
         recalling = true;
         int version = memoryVersion, now = Now;
-        var next = storageWork.ContinueWith(_ => store.Load(now), TaskScheduler.Default);
+        string key = HistoryKey;
+        var next = storageWork.ContinueWith(_ =>
+        {
+            RetryClear(store, key);
+            return store.Load(now);
+        }, TaskScheduler.Default);
         storageWork = next;
         SavedActivity saved;
         try { saved = await next; }
@@ -43,12 +51,12 @@ public sealed partial class MonitorSession
             return;
         }
         if (version != memoryVersion) return;
-        foreach (var run in saved.Runs) memory[run.Run.Id] = run;
+        foreach (var run in saved.Runs.Where(r => !deleted.Contains(r.Run.Id))) memory[run.Run.Id] = run;
         foreach (var alert in saved.Alerts)
         {
-            var key = (alert.Kind, alert.Id, alert.Attempt);
-            var marked = alerts.GetValueOrDefault(key);
-            alerts[key] = alert with { Seen = alert.Seen || marked?.Seen == true, Notified = alert.Notified || marked?.Notified == true };
+            var id = (alert.Kind, alert.Id, alert.Attempt);
+            var marked = alerts.GetValueOrDefault(id);
+            alerts[id] = alert with { Seen = alert.Seen || marked?.Seen == true, Notified = alert.Notified || marked?.Notified == true };
         }
         clearedAt = Math.Max(clearedAt, saved.ClearedAt);
         recalling = false;
@@ -59,6 +67,11 @@ public sealed partial class MonitorSession
 
     private void Remember()
     {
+        foreach (long id in samples.Where(s => s.Fresh).SelectMany(s => s.Deleted))
+        {
+            deleted.Add(id);
+            memory.Remove(id);
+        }
         if (!recalled) { Recall(); return; }
         int oldest = Now - HistoryAnalysis.Retention;
         foreach (long id in memory.Where(m => m.Value.Run.Finished < oldest).Select(m => m.Key).ToArray()) memory.Remove(id);
@@ -123,7 +136,12 @@ public sealed partial class MonitorSession
         var alert = new Alert(kind, id, attempt, old?.At ?? Now, seen || old?.Seen == true, notified || old?.Notified == true);
         if (alert == old) return;
         alerts[(kind, id, attempt)] = alert;
-        var next = storageWork.ContinueWith(_ => store.Mark(alert), TaskScheduler.Default);
+        string key = HistoryKey;
+        var next = storageWork.ContinueWith(_ =>
+        {
+            RetryClear(store, key);
+            store.Mark(alert);
+        }, TaskScheduler.Default);
         storageWork = next;
         // The alert still counts for this session if the disk is unavailable.
         try { await next; } catch (Exception) { }
