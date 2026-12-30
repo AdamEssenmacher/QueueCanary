@@ -161,7 +161,7 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
             foreach (var item in items)
             {
                 long jobId = item.GetProperty("id").GetInt64();
-                string id = $"{project.Owner}/{project.Id}/{run.Id}/{run.Attempt}/{jobId}";
+                string id = Job.Key(project, run.Id, run.Attempt, jobId);
                 var status = Text(item, "status") switch
                 {
                     "in_progress" => JobStatus.Running,
@@ -186,7 +186,7 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
                     since = old.Since;
                 jobs[id] = new Job(id, project, Text(item, "name"), run.Name, run.Branch, run.Number, run.Attempt,
                     Classify(labels), string.Join(", ", labels), status, since, end, run.Id,
-                    $"{address}/job/{jobId}", Text(item, "conclusion"), Text(item, "status"), jobId, started);
+                    Job.Link(project, run.Id, jobId), Text(item, "conclusion"), Text(item, "status"), jobId, started);
             }
         }
         return new(project, Now, jobs.Values.ToArray(), active.Values.ToArray(), waiting.ToArray(),
@@ -226,7 +226,8 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
     {
         Origin = new(Text(item, "event"), Text(item, "display_title"), Text(item, "head_sha"),
             Nested(item, "head_repository", "full_name"), Nested(item, "actor", "login"), PullRequest(item)),
-        WorkflowId = Id(item, "workflow_id")
+        WorkflowId = Id(item, "workflow_id"), Created = Timestamp(item, "created_at") ?? 0,
+        Finished = Text(item, "status") == "completed" ? Timestamp(item, "updated_at") ?? 0 : 0
     };
 
     private static string Nested(JsonElement item, string name, string field) =>

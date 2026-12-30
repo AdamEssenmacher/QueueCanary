@@ -126,6 +126,8 @@ internal static partial class ProfileFixtures
         await LoginRecovery();
         await DiscoverySchedule();
         await PendingClear();
+        SavedStore();
+        await SavedSessions();
         Console.WriteLine("PASS profile migration, account switching, delayed history, stable selection and empty inventory");
     }
 
@@ -695,7 +697,9 @@ internal static partial class ProfileFixtures
             Writes++;
             Owners.UnionWith(batch.Owners.Select(o => o.Owner));
         }
-        public void Clear()
+        public SavedActivity Load(int now) => SavedActivity.Empty;
+        public void Mark(Alert alert) { }
+        public void Clear(int at)
         {
             Clears++;
             HasSample = false;

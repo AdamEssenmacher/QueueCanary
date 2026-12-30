@@ -1,0 +1,331 @@
+using System.Text;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using QueueCanary.App;
+using QueueCanary.Core;
+using QueueCanary.GitHub;
+
+internal static partial class ProfileFixtures
+{
+    private const int Day = 86400;
+
+    private static async Task WithDatabase(Func<string, Task> test)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"queuecanary-memory-{Guid.NewGuid():N}.sqlite3");
+        try { await test(path); }
+        finally { File.Delete(path); }
+    }
+
+    private static SavedRun Finished(long id, int at, string title = "Private title", int attempt = 1, int jobs = 2)
+    {
+        var project = Replay.Oahu with { Name = Replay.Oahu.Id };
+        var run = new Workflow(id, attempt, 12, "CI", "topic", "completed", "failure")
+        {
+            WorkflowId = 5, Created = at - 60, Finished = at,
+            Origin = new("pull_request", title, "abc", "someone/oahu", "someone", 7)
+        };
+        return new(project, run, Enumerable.Range(1, jobs).Select(n => new Job(Job.Key(project, id, attempt, id * 10 + n), project,
+            $"Job {n}", "CI", "topic", 12, attempt, n == 1 ? Runner.Mac : Runner.SelfHostedMac, "xcode-27", JobStatus.Completed,
+            at - 50, at, id, Job.Link(project, id, id * 10 + n), "failure", "completed", id * 10 + n, at - 50)).ToArray());
+    }
+
+    private static HistoryBatch Batch(int at, params SavedRun[] runs) => new(at, "s", [], null) { Finished = runs };
+
+    private static bool Same(SavedRun a, SavedRun b) =>
+        a.Project == b.Project && a.Run == b.Run && a.Jobs.OrderBy(j => j.JobId).SequenceEqual(b.Jobs.OrderBy(j => j.JobId));
+
+    private static void SavedStore() => WithDatabase(path =>
+    {
+        var store = new UsageStore(path, "me");
+        // Start from the database an earlier version leaves behind.
+        using (var db = new SqliteConnection($"Data Source={path};Pooling=False"))
+        {
+            db.Open();
+            using var old = db.CreateCommand();
+            old.CommandText = """
+                CREATE TABLE samples (account TEXT, owner TEXT, at INTEGER, session TEXT, complete INTEGER,
+                  macs INTEGER, hosted INTEGER, mac_queue INTEGER, queue INTEGER, mac_limit INTEGER, hosted_limit INTEGER,
+                  PRIMARY KEY(account, owner, at));
+                CREATE TABLE pending (account TEXT, owner TEXT, job INTEGER, session TEXT, first_seen INTEGER,
+                  last_seen INTEGER, valid INTEGER, PRIMARY KEY(account, owner, job));
+                CREATE TABLE waits (account TEXT, owner TEXT, job INTEGER, project TEXT, mac INTEGER, started INTEGER,
+                  seconds INTEGER, PRIMARY KEY(account, owner, job));
+                INSERT INTO samples VALUES ('me','me',1000,'old',1,3,4,1,2,5,20);
+                INSERT INTO waits VALUES ('me','me',9,'OAHU',1,1000,42);
+                """;
+            old.ExecuteNonQuery();
+        }
+        Check(store.Load(2000) is { Runs.Length: 0, Alerts.Length: 0, ClearedAt: 0 }, "Nothing saved before the upgrade");
+        Check(store.Read("me", true, 0, 2000) is { Observations.Length: 1, Waits.Length: 1 }, "The upgrade keeps earlier history");
+
+        SavedRun one = Finished(1, 2000), two = Finished(2, 2100, "Another title", jobs: 0);
+        store.Append(Batch(2100, one, two));
+        var other = new UsageStore(path, "other");
+        other.Append(Batch(2100, Finished(1, 2000, "Other account")));
+        var loaded = new UsageStore(path, "me").Load(2200).Runs.OrderBy(r => r.Run.Id).ToArray();
+        Check(loaded.Length == 2 && Same(loaded[0], one) && Same(loaded[1], two), "Reopening restores every field");
+        Check(other.Load(2200).Runs.Single().Run.Origin.Title == "Other account", "Accounts stay separate");
+
+        var rerun = Finished(1, 2300, attempt: 2, jobs: 1);
+        store.Append(Batch(2300, rerun));
+        Check(Same(store.Load(2300).Runs.Single(r => r.Run.Id == 1), rerun), "A rerun replaces the earlier attempt and its jobs");
+
+        store.Mark(new(AlertKind.Failure, 1, 2, 2300, Seen: true));
+        store.Mark(new(AlertKind.Failure, 1, 2, 2400, Notified: true));
+        store.Mark(new(AlertKind.LongWait, 1, 1, 2300, Notified: true));
+        Check(store.Load(2400).Alerts.OrderBy(a => a.Kind).SequenceEqual([new(AlertKind.Failure, 1, 2, 2300, true, true),
+            new(AlertKind.LongWait, 1, 1, 2300, false, true)]), "Alerts accumulate per attempt and kind");
+        Check(other.Load(2400).Alerts.Length == 0, "Alerts belong to one account");
+
+        // Titles must leave the file itself, not only the tables.
+        Check(Contains(path, "Private title") && Contains(path, "Other account"), "Titles are stored");
+        store.Clear(2500);
+        Check(store.Load(2500) is { Runs.Length: 0, Alerts.Length: 0, ClearedAt: 2500 }, "Clear everything and remember when");
+        Check(!Contains(path, "Private title") && !Contains(path, "Another title"), "Cleared titles are overwritten");
+        Check(other.Load(2500).Runs.Length == 1, "Clearing one account keeps another");
+
+        int edge = 2000 + HistoryAnalysis.Retention;
+        Check(other.Load(edge).Runs.Length == 1, "Keep seven full days");
+        store.Append(Batch(edge + 1));
+        Check(other.Load(edge).Runs.Length == 0 && !Contains(path, "Other account"), "Any profile's write expires old titles");
+        store.Append(Batch(3000, Finished(3, 3000, "Expires at launch")));
+        store.Mark(new(AlertKind.Failure, 3, 1, 3000, Seen: true));
+        Check(other.Load(3001 + HistoryAnalysis.Retention).Runs.Length == 0 && !Contains(path, "Expires at launch") &&
+            store.Load(3001).Alerts.Length == 0, "Opening the app expires old titles and alerts too");
+        using (var db = new SqliteConnection($"Data Source={path};Pooling=False"))
+        {
+            db.Open();
+            using var count = db.CreateCommand();
+            count.CommandText = "SELECT COUNT(*) FROM saved_jobs";
+            Check((long)count.ExecuteScalar()! == 0, "No orphaned jobs");
+        }
+        Console.WriteLine("PASS saved changes round trip, upgrade, account isolation, alerts, clearing and expiry");
+        return Task.CompletedTask;
+    }).GetAwaiter().GetResult();
+
+    private static bool Contains(string path, string text) =>
+        File.ReadAllBytes(path).AsSpan().IndexOf(Encoding.UTF8.GetBytes(text)) >= 0;
+
+    private static Task SavedSessions() => WithDatabase(async path =>
+    {
+        var clock = new MemoryClock();
+        var api = new MemoryApi(clock);
+        var settings = ProfileStore.InMemory();
+        MonitorSession Launch(Func<string, IUsageStore>? stores = null) =>
+            new(settings, stores ?? (key => new UsageStore(path, key)), source: api, timeProvider: clock);
+        async Task<MonitorSession> Open(Func<string, IUsageStore>? stores = null)
+        {
+            var opened = Launch(stores);
+            opened.SetLive(true);
+            await Quiet(opened);
+            return opened;
+        }
+        static string[] Completed(MonitorSession s) =>
+            s.Jobs.Items.Where(j => j.Status == "Completed").Select(j => j.Name).Order().ToArray();
+        static ChangeRow? Topic(MonitorSession s) => s.Changes.Items.SingleOrDefault(c => c.Branch == "topic");
+
+        // A pull request fails while the app watches, then the app quits.
+        api.Runs = [new(1, "topic", null, Pull: 7), new(2, "main", null)];
+        var first = await Open();
+        Check(Completed(first).Length == 0 && Topic(first)!.Active, "Active work is not remembered as finished");
+        clock.Advance(60);
+        api.Finish(1, "failure");
+        await Refresh(first);
+        Check(Topic(first) is { Status: "Failed", Name: "#7", Mine: true }, "The change failed");
+        first.MarkAlert(AlertKind.Failure, 1, seen: true);
+        await Quiet(first);
+        var usage = first.Coverage.Current.Personal;
+        first.Stop();
+
+        // Newer runs push it off GitHub's recent page and the pull request closes before the restart.
+        api.Hidden.Add(1);
+        api.Runs = api.Runs.Select(r => r with { Pull = 0 }).ToArray();
+        clock.Advance(600);
+        var second = await Open();
+        Check(Topic(second) is { Status: "Failed", Name: "#7", Title: "Title 1", Mine: true }, "A restart keeps today's failure");
+        Check(Completed(second).SequenceEqual(["Job 1"]) && second.Jobs.Items.Single(j => j.Name == "Job 1").ChangeKey == Topic(second)!.Key,
+            "Restored jobs link to their change");
+        Check(second.AlertFor(AlertKind.Failure, 1) is { Seen: true, Notified: false }, "A restart keeps seen alerts");
+        Check(second.Coverage.Current.Personal with { Oldest = 0 } == usage with { Oldest = 0 } && usage.Macs == 1,
+            "Remembered work never changes capacity");
+
+        // GitHub reports the run again without its number, before and after the saved copy is known.
+        api.Hidden.Clear();
+        await Refresh(second);
+        Check(Topic(second)!.Name == "#7", "A fresh read keeps the saved number");
+        second.Stop();
+        var third = await Open();
+        Check(Topic(third)!.Name == "#7" && Completed(third).Contains("Job 1"), "The first read after a restart cannot erase saved details");
+
+        third.Stop();
+
+        // GitHub can answer before a slow disk does. Its poorer copy must not replace the saved one.
+        var slow = new FlakyStore(new UsageStore(path, Original.Login)) { LoadGate = new() };
+        third = Launch(_ => slow);
+        third.SetLive(true);
+        await Settled(third);
+        Check(third.Connection.Current.Updated > 0, "Live data does not wait for the disk");
+        slow.LoadGate.Set();
+        await Quiet(third);
+        await Refresh(third);
+        Check(new UsageStore(path, Original.Login).Load(clock.Seconds).Runs.Single(x => x.Run.Id == 1)
+            is { Run.Origin.PullRequest: 7, Jobs.Length: 1 }, "A slow load keeps the richer saved run");
+
+        // A rerun hides the old attempt's jobs and replaces them when it finishes.
+        api.Runs = api.Runs.Select(r => r.Id == 1 ? r with { Attempt = 2, Conclusion = null } : r).ToArray();
+        clock.Advance(60);
+        api.WithoutJobs = true;
+        await Refresh(third);
+        Check(Completed(third).Length == 0, "A rerun without jobs yet still hides the replaced attempt");
+        api.WithoutJobs = false;
+        await Refresh(third);
+        Check(Topic(third)!.Active && Completed(third).Length == 0, "A rerun hides the replaced attempt");
+        clock.Advance(60);
+        api.Finish(1, "success");
+        await Refresh(third);
+        third.Stop();
+        api.Hidden.Add(1);
+        var fourth = await Open();
+        Check(Topic(fourth) is { Status: "Passed" } && fourth.Jobs.Items.Single(j => j.Name == "Job 1").Attempt == 2, "Restore the rerun");
+
+        // Another account sees none of it.
+        api.Account = Other;
+        await Refresh(fourth);
+        Check(fourth.Jobs.Items.All(j => j.Repository != "oahu") && Topic(fourth) == null, "Switching accounts hides saved changes");
+        api.Account = Original;
+        await Refresh(fourth);
+        Check(Topic(fourth) is { Status: "Passed" }, "Switching back restores them");
+
+        // Shown for a day, kept for seven.
+        clock.Advance(Day);
+        await Refresh(fourth);
+        Check(Topic(fourth) != null, "Show a full day");
+        clock.Advance(1);
+        await Refresh(fourth);
+        Check(Topic(fourth) == null, "Older changes leave the list after a day");
+        fourth.Stop();
+        Check(new UsageStore(path, Original.Login).Load(clock.Seconds).Runs.Any(r => r.Run.Id == 1), "They stay saved for seven days");
+
+        // Clearing survives a restart, even while GitHub still lists the runs.
+        api.Finish(2, "success");
+        clock.Advance(60);
+        var fifth = await Open();
+        Check(Completed(fifth).Contains("Job 2"), "Newly finished work appears");
+        fifth.ClearHistory();
+        await Quiet(fifth);
+        await Refresh(fifth);
+        fifth.Stop();
+        fifth = await Open();
+        await Refresh(fifth);
+        fifth.Stop();
+        api.Hidden.Add(2);
+        var sixth = await Open();
+        Check(sixth.Changes.Items.Count == 0 && new UsageStore(path, Original.Login).Load(clock.Seconds).Runs.Length == 0,
+            "Cleared changes do not come back");
+        sixth.Stop();
+
+        // Disk trouble delays saving without losing work.
+        var flaky = new FlakyStore(new UsageStore(path, Original.Login)) { FailLoads = 1 };
+        api.Runs = [new(3, "topic", null)];
+        var seventh = await Open(_ => flaky);
+        clock.Advance(60);
+        api.Finish(3, "failure");
+        flaky.FailAppends = true;
+        await Refresh(seventh);
+        await Refresh(seventh);
+        Check(Topic(seventh) is { Status: "Failed" } && flaky.Load(clock.Seconds).Runs.Length == 0, "Keep showing work that could not be saved");
+        flaky.FailAppends = false;
+        api.Hidden.Add(3);
+        await Refresh(seventh);
+        Check(flaky.Load(clock.Seconds).Runs.Single() is { Run.Id: 3, Jobs.Length: 1 }, "Save it once the disk recovers");
+
+        seventh.SetLive(false);
+        Check(seventh.Changes.Items.Any(c => c.Name == "#1093") && seventh.Changes.Items.All(c => c.Title != "Title 3"), "The demo never shows saved changes");
+        Console.WriteLine("PASS restarts, reruns, closed pull requests, account switches, clearing and disk errors keep the right changes");
+
+        async Task Refresh(MonitorSession s) { s.Refresh(true); await Quiet(s); }
+        static async Task Quiet(MonitorSession s)
+        {
+            // Loading can publish and save again, so wait until the disk queue stops changing.
+            Task last;
+            do
+            {
+                await Settled(s);
+                last = s.PendingHistory;
+                try { await last; } catch (IOException) { }
+                await Task.Delay(20);
+            } while (last != s.PendingHistory || s.Connection.Current.Refreshing || s.Coverage.Current.Scanning);
+        }
+    });
+
+    private sealed class MemoryClock : TimeProvider
+    {
+        private DateTimeOffset now = new(2026, 12, 30, 12, 0, 0, TimeSpan.Zero);
+        public int Seconds => (int)now.ToUnixTimeSeconds();
+        public void Advance(int seconds) => now = now.AddSeconds(seconds);
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private sealed class FlakyStore(IUsageStore inner) : IUsageStore
+    {
+        public int FailLoads;
+        public bool FailAppends;
+        public ManualResetEventSlim? LoadGate;
+        public void Append(HistoryBatch batch) { if (FailAppends) throw new IOException("full"); inner.Append(batch); }
+        public HistoryData Read(string owner, bool mac, int from, int to) => inner.Read(owner, mac, from, to);
+        public void Clear(int at) => inner.Clear(at);
+        public SavedActivity Load(int now)
+        {
+            LoadGate?.Wait(TimeSpan.FromSeconds(10));
+            return FailLoads-- > 0 ? throw new IOException("busy") : inner.Load(now);
+        }
+        public void Mark(Alert alert) => inner.Mark(alert);
+    }
+
+    private sealed record ApiRun(long Id, string Branch, string? Conclusion, int Attempt = 1, int Pull = 0, int Updated = 0);
+
+    /// One repository with runs that can leave the recent page.
+    private sealed class MemoryApi(MemoryClock clock) : IGitHubApi
+    {
+        public GitHubAccount Account = Original;
+        public ApiRun[] Runs = [];
+        public readonly HashSet<long> Hidden = [];
+        public bool WithoutJobs;
+        public void Finish(long id, string conclusion) =>
+            Runs = Runs.Select(r => r.Id == id ? r with { Conclusion = conclusion, Updated = clock.Seconds } : r).ToArray();
+
+        public Task<JsonElement> GetAsync(string path, CancellationToken token)
+        {
+            static Task<JsonElement> Json(object value) => Task.FromResult(JsonSerializer.SerializeToElement(value));
+            static string Time(int at) => DateTimeOffset.FromUnixTimeSeconds(at).ToString("yyyy-MM-ddTHH:mm:ssZ");
+            if (path == "user") return Json(new { login = Account.Login, id = Account.Id });
+            if (path == "rate_limit") return Json(new { resources = new { core = new { remaining = 4000, limit = 5000, reset = 0 } } });
+            if (path.StartsWith("user/repos"))
+                return Json(Account == Original ? Array.Empty<object>() : new object[] { new { name = "a", owner = new { login = Account.Login } } });
+            if (path.StartsWith("user")) return Json(Array.Empty<object>());
+            if (!path.Contains("/oahu/actions/")) return Json(new { total_count = 0, workflow_runs = Array.Empty<object>() });
+            object Run(ApiRun r) => new
+            {
+                id = r.Id, run_attempt = r.Attempt, run_number = (int)r.Id, workflow_id = 1, name = "CI", head_branch = r.Branch,
+                head_sha = $"sha{r.Id}", status = r.Conclusion == null ? "in_progress" : "completed", conclusion = r.Conclusion,
+                @event = r.Branch == "main" ? "push" : "pull_request", display_title = $"Title {r.Id}",
+                actor = new { login = Original.Login }, head_repository = new { full_name = "AdamEssenmacher/oahu" },
+                repository = new { id = 1 }, created_at = "2026-12-30T11:50:00Z", updated_at = Time(r.Updated),
+                pull_requests = r.Pull == 0 ? [] : new[] { new { number = r.Pull, head = new { @ref = r.Branch }, @base = new { repo = new { id = 1 } } } }
+            };
+            if (path.Contains("status="))
+            {
+                var active = path.Contains("status=in_progress") ? Runs.Where(r => r.Conclusion == null).Select(Run).ToArray() : [];
+                return Json(new { total_count = active.Length, workflow_runs = active });
+            }
+            if (path.EndsWith("runs?per_page=10"))
+                return Json(new { workflow_runs = Runs.Where(r => !Hidden.Contains(r.Id)).OrderByDescending(r => r.Id).Select(Run).ToArray() });
+            var run = Runs.Single(r => path.Contains($"/runs/{r.Id}/") || path.EndsWith($"/runs/{r.Id}"));
+            if (!path.Contains("/jobs?")) return Json(Run(run));
+            if (WithoutJobs) return Json(new { total_count = 0, jobs = Array.Empty<object>() });
+            return Json(new { total_count = 1, jobs = new[] { new { id = run.Id * 100 + run.Attempt, name = $"Job {run.Id}",
+                status = run.Conclusion == null ? "in_progress" : "completed", conclusion = run.Conclusion, labels = new[] { "xcode-27" },
+                started_at = "2026-12-30T11:59:00Z", completed_at = run.Conclusion == null ? null : Time(run.Updated) } } });
+        }
+    }
+}

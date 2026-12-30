@@ -12,6 +12,9 @@ public sealed record Workflow(long Id, int Attempt, int Number, string Name, str
     public bool Active => Status != "completed";
     /// The workflow file behind this run. Zero when unknown.
     public long WorkflowId { get; init; }
+    /// Unix seconds. Finished is zero while the run is active or when GitHub's time is unknown.
+    public int Created { get; init; }
+    public int Finished { get; init; }
 }
 
 /// Ordered by how much attention a change needs.

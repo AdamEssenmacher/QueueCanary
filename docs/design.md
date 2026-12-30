@@ -199,10 +199,11 @@ GitHub requires the `repo` scope for [both actions](https://docs.github.com/en/r
 
 ## Privacy
 
-Showing yesterday's change means saving more than the app does now. The local database would add change titles, branch names, commit IDs, job names and results. It would also record which alerts the user has seen. It would still leave out logs and credentials.
+Showing yesterday's change means saving more than usage counts. The local database holds change titles, branch names, commit IDs, job names and results. It has a place to record which alerts the user has seen, which steps 3 and 4 will use. It leaves out logs and credentials.
 
 - Keep the seven-day limit and the clear-history command.
-- Update the README's description of saved data in the same pull request that starts saving it.
+- Overwrite cleared and expired records in the database file.
+- Keep the README's description of saved data current in any pull request that changes it.
 - Notifications show titles, which may come from private repositories. Offer a setting that hides them.
 
 ## Build order
@@ -219,7 +220,7 @@ Each step is its own pull request with offline replay coverage.
 | 6. Setup | Let the user choose repositories, limits and alerts. Live monitoring already follows the signed-in account. | A fresh account reaches a useful popover without editing code. |
 | 7. Cancel and re-run | Add the first write requests. | Tests prove nothing is sent without permission and confirmation. |
 
-**Where the code stands.** Step 1 groups runs into changes and shows them in a Change column in the current job table. For each watched repository, the app still loads jobs for active runs and only the newest finished run, and the database saves no results. Step 2 comes next because the screens depend on it. The GitHub client only supports reads, so step 7 needs a separate write path.
+**Where the code stands.** Step 1 groups runs into changes and shows them in a Change column in the current job table. The first half of step 2 saves finished runs, the jobs loaded for them and alert records for seven days, and restores them after a restart. Changes are rebuilt from saved runs, so one set of grouping rules applies. For each watched repository, the app still loads jobs for active runs and only the newest finished run. The second half of step 2 loads runs that finished while the app wasn't watching. The GitHub client only supports reads, so step 7 needs a separate write path.
 
 ## Open questions
 

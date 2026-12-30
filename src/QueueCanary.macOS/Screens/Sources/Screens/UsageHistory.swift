@@ -110,7 +110,7 @@ struct UsageHistory: View {
             Button("Cancel", role: .cancel) {}
             Button("Clear history", role: .destructive, action: model.clearHistory)
         } message: {
-            Text("Delete all seven days of usage and wait observations for all owners in this profile. Live monitoring will continue.")
+            Text("Delete seven days of saved usage, waits, changes, jobs and alerts for this profile. Live monitoring will continue.")
         }
     }
 

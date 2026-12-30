@@ -43,7 +43,11 @@ public sealed partial class MonitorSession
         if (storage == null) return;
         StartHistorySegment();
         clearedAt = Now;
+        ForgetAll();
+        // Nothing older remains to load. Runs that finished before now stay out of the new history.
+        recalled = true;
         UpdateHistory(clear: true);
+        Publish(false);
     }
 
     private void Record(bool watched, int now)
@@ -60,7 +64,8 @@ public sealed partial class MonitorSession
             ? samples.Where(s => s.Fresh).Select(s => new WatchedSample(s.Project.Owner, s.Project.Name,
                 s.Observed, s.Jobs.Where(j => j.Status != JobStatus.Queued || j.Since >= clearedAt).ToArray())).ToArray()
             : null;
-        UpdateHistory(new(now, historySession, Contributor.Length == 0 ? [personal] : [personal, contributor], readings));
+        UpdateHistory(new(now, historySession, Contributor.Length == 0 ? [personal] : [personal, contributor], readings)
+            { Finished = TakeUnsaved() });
     }
 
     private static HistoryReport BuildReport(IUsageStore store, HistoryFilter choice, int now)
@@ -88,10 +93,10 @@ public sealed partial class MonitorSession
         if (store == null) return;
         var choice = filter;
         int sequence = ++requestNumber;
-        int now = Now;
+        int now = Now, version = memoryVersion, cleared = clearedAt;
         var next = storageWork.ContinueWith(_ =>
         {
-            if (clear) store.Clear();
+            if (clear) store.Clear(cleared);
             if (batch != null) store.Append(batch);
             return BuildReport(store, choice, now);
         }, TaskScheduler.Default);
@@ -100,6 +105,7 @@ public sealed partial class MonitorSession
         try { value = await next; }
         catch (Exception)
         {
+            PutBack(batch, version);
             value = EmptyReport(choice, clear ? "Could not clear history." : "Local history unavailable. Check storage access.");
         }
         if (sequence == requestNumber && connection.Current.Live) report.Set(value);
