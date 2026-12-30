@@ -8,12 +8,14 @@ namespace QueueCanary.App;
 public sealed partial class MonitorSession
 {
     private const int ShownSeconds = 86400;
+    private const int RecheckSeconds = 600;
     private readonly Dictionary<long, SavedRun> memory = [];
     private readonly Dictionary<(AlertKind, long, int), Alert> alerts = [];
     // Runs to include in the next write. A failed write puts them back.
     private readonly HashSet<long> unsaved = [];
     // Runs deleted on GitHub this session. Every write removes them, so a failed one needs no retry.
     private readonly HashSet<long> deleted = [];
+    private readonly Dictionary<long, int> rechecked = [];
     private int memoryVersion;
     private bool recalled, recalling;
 
@@ -24,6 +26,7 @@ public sealed partial class MonitorSession
         alerts.Clear();
         unsaved.Clear();
         deleted.Clear();
+        rechecked.Clear();
         recalled = recalling = false;
     }
 
@@ -72,6 +75,7 @@ public sealed partial class MonitorSession
             deleted.Add(id);
             memory.Remove(id);
         }
+        foreach (long id in samples.Where(s => s.Fresh && s.Observed > 0).SelectMany(s => s.Rechecked)) rechecked[id] = Now;
         if (!recalled) { Recall(); return; }
         int oldest = Now - HistoryAnalysis.Retention;
         foreach (long id in memory.Where(m => m.Value.Run.Finished < oldest).Select(m => m.Key).ToArray()) memory.Remove(id);
@@ -110,14 +114,22 @@ public sealed partial class MonitorSession
         if (batch != null && version == memoryVersion) unsaved.UnionWith(batch.Finished.Select(f => f.Run.Id));
     }
 
+    private IEnumerable<SavedRun> Shown(Repository project) => memory.Values.Where(m =>
+        m.Run.Finished >= Now - ShownSeconds && m.Project.Owner == project.Owner &&
+        m.Project.Id.Equals(project.Id, StringComparison.OrdinalIgnoreCase));
+
+    // A saved failure may since have been rerun or deleted, and GitHub's recent runs may never mention it again.
+    private ProjectSample WithRechecks(ProjectSample source) => source with {
+        Recheck = Shown(source.Project).Select(m => m.Run).Where(r => r.Unsuccessful &&
+            Now - rechecked.GetValueOrDefault(r.Id) >= RecheckSeconds).ToArray()
+    };
+
     /// Add the last day's finished work to a live sample. The live sample always wins.
     private ProjectSample WithMemory(ProjectSample source)
     {
-        int oldest = Now - ShownSeconds;
         var live = source.Runs.GroupBy(r => r.Id).ToDictionary(g => g.Key, g => g.Max(r => r.Attempt));
         var loaded = source.Jobs.Select(j => j.RunId).ToHashSet();
-        var known = memory.Values.Where(m => m.Run.Finished >= oldest && m.Project.Owner == source.Project.Owner &&
-            m.Project.Id.Equals(source.Project.Id, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var known = Shown(source.Project).ToArray();
         return source with {
             Runs = [.. source.Runs.Select(Numbered), .. known.Where(m => !live.ContainsKey(m.Run.Id)).Select(m => m.Run)],
             Jobs = [.. source.Jobs, .. known.Where(m => !loaded.Contains(m.Run.Id) &&

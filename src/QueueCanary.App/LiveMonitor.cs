@@ -215,7 +215,7 @@ public sealed partial class MonitorSession
                 Publish(false);
                 return;
             }
-            var prior = samples;
+            var prior = samples.Select(WithRechecks).ToArray();
             var result = await Task.Run(() => feed.ReadWatchedAsync(prior, token), token);
             bool limited = result.Any(s => s.Error == "Rate limited");
             await VerifyIdentity(account, token, limited ? polling.PauseWatched : null);

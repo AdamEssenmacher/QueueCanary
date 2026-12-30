@@ -14,6 +14,10 @@ public sealed record ProjectSample(Repository Project, int Observed, Job[] Jobs,
     public long Reread { get; init; }
     /// Runs this refresh found deleted on GitHub.
     public long[] Deleted { get; init; } = [];
+    /// Saved runs to reread even when nothing recent mentions their change.
+    public Workflow[] Recheck { get; init; } = [];
+    /// Runs reread successfully in this refresh.
+    public long[] Rechecked { get; init; } = [];
     public static ProjectSample Empty(Repository project) => new(project, 0, [], [], [], "Connecting");
 }
 
@@ -120,10 +124,13 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
 
         // A rerun can start and finish between checks without appearing in any list. Reread a few
         // retained runs that did not pass, on the same slower schedule as the waiting searches.
-        var stale = checkWaits ? seen.Where(r => !known.ContainsKey((r.Id, r.Attempt)) &&
-            r.Conclusion is not ("success" or "neutral" or "skipped"))
-            .OrderBy(r => prior.Reread > 0 && r.Id >= prior.Reread).ThenByDescending(r => r.Id).Take(5).ToArray() : [];
+        var listed = known.Values.Concat(seen).Select(r => r.Id).ToHashSet();
+        // The app spaces out rechecks of saved runs itself.
+        var stale = seen.Where(r => checkWaits && !known.ContainsKey((r.Id, r.Attempt)) && r.Unsuccessful)
+            .Concat(prior.Recheck.Where(r => !listed.Contains(r.Id)))
+            .OrderBy(r => prior.Reread > 0 && r.Id >= prior.Reread).ThenByDescending(r => r.Id).Take(5).ToArray();
         var deleted = new List<long>();
+        var rechecked = new List<long>();
         foreach (var run in stale)
         {
             Workflow? latest = null;
@@ -132,6 +139,7 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
             catch (FeedException e) when (e.Message == "Access unavailable") { }
             // Everything else in this refresh is complete, so keep the last known result and try again later.
             catch (FeedException e) when (!e.SignInRequired && e.Message != "Rate limited") { continue; }
+            rechecked.Add(run.Id);
             // Approving a held run changes its result but not its attempt.
             if (latest != null && (latest.Attempt, latest.Status, latest.Conclusion) == (run.Attempt, run.Status, run.Conclusion))
                 continue;
@@ -199,7 +207,7 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
         return new(project, Now, jobs.Values.ToArray(), active.Values.ToArray(), waiting.ToArray(),
             CheckedWaits: checkWaits ? Now : prior.CheckedWaits) {
                 Runs = seen, Reread = stale.Length > 0 ? stale[^1].Id : prior.Reread,
-                Deleted = deleted.ToArray()
+                Deleted = deleted.ToArray(), Rechecked = rechecked.ToArray()
             };
     }
 

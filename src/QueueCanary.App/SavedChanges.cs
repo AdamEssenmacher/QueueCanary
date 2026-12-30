@@ -36,12 +36,34 @@ public sealed partial class UsageStore
         DELETE FROM samples WHERE at < $cutoff;
         DELETE FROM waits WHERE started < $cutoff;
         DELETE FROM pending WHERE last_seen < $cutoff;
-        DELETE FROM saved_runs WHERE finished < $cutoff;
-        DELETE FROM saved_jobs WHERE run_finished < $cutoff;
         DELETE FROM alerts WHERE at < $cutoff;
         """;
 
-    private delegate void Writer(string sql, params (string Key, object Value)[] parameters);
+    // Erasing text fully means rewriting the file. Once anything is too old, take the next
+    // hour's records with it, so that happens at most hourly.
+    private const string ExpireSaved = """
+        DELETE FROM saved_runs WHERE finished < $cutoff + 3600;
+        DELETE FROM saved_jobs WHERE run_finished < $cutoff + 3600;
+        """;
+
+    private static bool SavedExpired(SqliteConnection db, SqliteTransaction? tx, int cutoff)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM saved_runs WHERE finished < $cutoff)";
+        cmd.Parameters.AddWithValue("$cutoff", cutoff);
+        return (long)cmd.ExecuteScalar()! != 0;
+    }
+
+    // secure_delete can miss copies that SQLite leaves when it moves records between pages.
+    private static void Compact(SqliteConnection db)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "PRAGMA temp_store=MEMORY; VACUUM;";
+        cmd.ExecuteNonQuery();
+    }
+
+    private delegate bool Writer(string sql, params (string Key, object Value)[] parameters);
 
     // Replacing a run replaces its jobs too, so a rerun never mixes attempts.
     private static void Save(Writer write, SavedRun saved)
@@ -71,9 +93,12 @@ public sealed partial class UsageStore
         using var db = Open();
         using (var expire = db.CreateCommand())
         {
-            expire.CommandText = ExpireAll;
-            expire.Parameters.AddWithValue("$cutoff", now - HistoryAnalysis.Retention);
+            int cutoff = now - HistoryAnalysis.Retention;
+            bool text = SavedExpired(db, null, cutoff);
+            expire.CommandText = text ? ExpireAll + ExpireSaved : ExpireAll;
+            expire.Parameters.AddWithValue("$cutoff", cutoff);
             expire.ExecuteNonQuery();
+            if (text) Compact(db);
         }
         using var cmd = db.CreateCommand();
         cmd.CommandText = """

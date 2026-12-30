@@ -99,9 +99,43 @@ internal static partial class ProfileFixtures
             count.CommandText = "SELECT COUNT(*) FROM saved_jobs";
             Check((long)count.ExecuteScalar()! == 0, "No orphaned jobs");
         }
+        // SQLite can leave copies behind when it moves records between pages, even with secure_delete.
+        // These two histories each kept an expired title before the store compacted its file.
+        foreach (int seed in new[] { 4, 42 })
+        {
+            var file = $"{path}-{seed}";
+            try { Strays(file, new Random(seed)); }
+            finally { File.Delete(file); }
+        }
         Console.WriteLine("PASS saved changes round trip, upgrade, account isolation, alerts, clearing and expiry");
         return Task.CompletedTask;
     }).GetAwaiter().GetResult();
+
+    private static void Strays(string file, Random random)
+    {
+        const int Step = 1200;
+        var history = new UsageStore(file, "me");
+        long id = 1000;
+        for (int at = Step; at <= 120 * Step; at += Step)
+            history.Append(Batch(at, Enumerable.Range(0, random.Next(1, 4)).Select(_ =>
+            {
+                id += random.Next(1, 50);
+                string mark = $"Stray{at:D7}";
+                var run = new Workflow(id, 1, 1, "CI", "b", "completed", "failure")
+                    { Finished = at, Origin = new("push", mark + new string('x', random.Next(5, 60)), "abc", "a/b", "me", 0) };
+                return new SavedRun(Replay.Oahu, run, Enumerable.Range(0, random.Next(0, 20)).Select(n => new Job("", Replay.Oahu,
+                    mark + "job" + new string('y', random.Next(1, 40)), "CI", "b", 1, 1, Runner.Mac, "xcode-27", JobStatus.Completed,
+                    at, at, id, "", "failure", "completed", id * 100 + n, at)).ToArray());
+            }).ToArray()));
+        // Expire half of it gradually, as the app does.
+        int cutoff = 0;
+        for (int step = 1; step <= 60; step += 3) history.Append(Batch((cutoff = step * Step + 1) + HistoryAnalysis.Retention));
+        int oldest = history.Load(cutoff + HistoryAnalysis.Retention).Runs.Min(r => r.Run.Finished);
+        Check(oldest > cutoff && oldest <= cutoff + 3600 + Step, "Expire at most an hour early");
+        for (int at = Step; at < oldest; at += Step)
+            Check(!Contains(file, $"Stray{at:D7}"), "No expired text survives anywhere in the file");
+        Check(Contains(file, $"Stray{oldest:D7}"), "Later text remains");
+    }
 
     private static bool Contains(string path, string text) =>
         File.ReadAllBytes(path).AsSpan().IndexOf(Encoding.UTF8.GetBytes(text)) >= 0;
@@ -240,7 +274,7 @@ internal static partial class ProfileFixtures
         Check(flaky.Load(clock.Seconds).Runs.Single() is { Run.Id: 3, Jobs.Length: 1 }, "Save it once the disk recovers");
 
         // A run deleted on GitHub leaves the change, the database and later sessions.
-        api.Runs = [new(4, "topic", null, Sha: "same"), new(5, "topic", null, Sha: "same", Flow: 2)];
+        api.Runs = [.. api.Runs, new(4, "topic", null, Sha: "same"), new(5, "topic", null, Sha: "same", Flow: 2)];
         await Refresh(seventh);
         clock.Advance(60);
         api.Finish(4, "failure");
@@ -260,20 +294,57 @@ internal static partial class ProfileFixtures
         await Refresh(seventh);
         Check(flaky.Load(clock.Seconds).Runs.All(r => r.Run.Id != 4), "A deleted run leaves the database once it can be written");
 
+        // The only run of a change leaves GitHub's list. Later it is rerun and then deleted.
+        api.Hidden.Add(5);
+        api.Runs = [.. api.Runs, new(6, "topic2", null), new(7, "main", null)];
+        await Refresh(seventh);
+        clock.Advance(60);
+        api.Finish(6, "failure");
+        await Refresh(seventh);
+        api.Hidden.Add(6);
+        ChangeRow? Only() => seventh.Changes.Items.SingleOrDefault(c => c.Branch == "topic2");
+        clock.Advance(121);
+        await Refresh(seventh);
+        Check(Only() is { Status: "Failed" }, "Keep a failure GitHub still confirms");
+        int reads = api.Reads(6);
+        clock.Advance(121);
+        await Refresh(seventh);
+        Check(api.Reads(6) == reads, "Do not recheck the same failure every time");
+        api.Runs = api.Runs.Select(r => r.Id == 6 ? r with { Attempt = 2, Conclusion = "success", Updated = clock.Seconds } : r).ToArray();
+        clock.Advance(600);
+        await Refresh(seventh);
+        Check(Only() is { Status: "Passed" }, "A rerun nobody watched replaces the failure");
+        clock.Advance(121);
+        await Refresh(seventh);
+        Check(Only() is { Status: "Passed" }, "And it stays replaced");
+        api.Runs = [new(8, "topic3", null), .. api.Runs];
+        await Refresh(seventh);
+        clock.Advance(60);
+        api.Finish(8, "failure");
+        await Refresh(seventh);
+        seventh.Stop();
+        api.Hidden.Add(8);
+        api.Deleted.Add(8);
+        clock.Advance(600);
+        seventh = await Open(_ => flaky);
+        await Refresh(seventh);
+        Check(seventh.Changes.Items.All(c => c.Branch != "topic3") && flaky.Load(clock.Seconds).Runs.All(r => r.Run.Id != 8),
+            "A failure deleted while the app was closed disappears after launch");
+
         // A clear the disk refuses stays visible and is retried, even across an account switch.
         flaky.FailClears = true;
         seventh.ClearHistory();
         await Quiet(seventh);
         await Refresh(seventh);
-        Check(seventh.Report.Current.Error.StartsWith("Could not clear history") && Contains(path, "Title 5"),
+        Check(seventh.Report.Current.Error.StartsWith("Could not clear history") && Contains(path, "Title 6"),
             "A later refresh does not hide a failed clear");
         api.Account = Other;
         await Refresh(seventh);
         api.Account = Original;
-        api.Hidden.Add(5);
+        api.Runs = [];
         flaky.FailClears = false;
         await Refresh(seventh);
-        Check(seventh.Changes.Items.Count == 0 && seventh.Report.Current.Error == "" && !Contains(path, "Title 5") && flaky.Load(clock.Seconds) is { Runs.Length: 0, ClearedAt: > 0 },
+        Check(seventh.Changes.Items.Count == 0 && seventh.Report.Current.Error == "" && !Contains(path, "Title 6") && flaky.Load(clock.Seconds) is { Runs.Length: 0, ClearedAt: > 0 },
             "The clear finishes before anything is restored");
 
         seventh.SetLive(false);
@@ -330,11 +401,14 @@ internal static partial class ProfileFixtures
         public readonly HashSet<long> Hidden = [];
         public readonly HashSet<long> Deleted = [];
         public bool WithoutJobs;
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> paths = [];
+        public int Reads(long id) => paths.Count(p => p.EndsWith($"/runs/{id}"));
         public void Finish(long id, string conclusion) =>
             Runs = Runs.Select(r => r.Id == id ? r with { Conclusion = conclusion, Updated = clock.Seconds } : r).ToArray();
 
         public Task<JsonElement> GetAsync(string path, CancellationToken token)
         {
+            paths.Enqueue(path);
             static Task<JsonElement> Json(object value) => Task.FromResult(JsonSerializer.SerializeToElement(value));
             static string Time(int at) => DateTimeOffset.FromUnixTimeSeconds(at).ToString("yyyy-MM-ddTHH:mm:ssZ");
             if (path == "user") return Json(new { login = Account.Login, id = Account.Id });
