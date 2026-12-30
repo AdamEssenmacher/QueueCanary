@@ -3,6 +3,7 @@
     <TargetFramework>net11.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="QueueCanary.ReplayTests" />
     <ProjectReference Include="../QueueCanary.Core/QueueCanary.Core.csproj" />
   </ItemGroup>
 </Project>

@@ -108,6 +108,7 @@ internal static partial class ProfileFixtures
         Check(api.Calls == calls && session.Projects.Items.Count(p => p.Watched) == 4 &&
             session.Jobs.Items.All(j => j.Url == ""), "Return to the offline demo");
         await session.PendingHistory;
+        await CliFailures();
         await BatchSwitch();
         await BatchTimeout();
         await FailedDiscoveryReads();
@@ -134,6 +135,54 @@ internal static partial class ProfileFixtures
             if (!session.Connection.Current.Refreshing && !session.Coverage.Current.Scanning) return;
         }
         throw new TimeoutException("Profile did not settle");
+    }
+
+    private static async Task CliFailures()
+    {
+        foreach (string project in new[] { "a", "e" })
+        {
+            var api = new Api { Account = Other, Running = ["a", "e"] };
+            var session = new MonitorSession(source: api);
+            session.SetLive(true);
+            await Settled(session);
+            Check(session.Coverage.Current.Personal.Macs == 2, "Start with one watched and one background Mac");
+
+            api.CliJobError = (project,
+                $"Get https://api.github.com/repos/fixture-owner/{project}/actions/runs/12401567/attempts/1/jobs: connection reset");
+            await Read();
+            Check(session.Sample.Current.Owner == Other.Login && session.Jobs.Items.Count == 2 &&
+                session.Projects.Items.Any(p => p.Name == project && p.Stale && p.Error == "GitHub unavailable") &&
+                session.Coverage.Current.Personal is { Checked: 4, Total: 5, Macs: 1 },
+                $"Digits in a run ID must leave only repository {project} stale, got {session.Connection.Current.Issue}");
+
+            api.CliJobError = (project, "gh: Bad credentials (HTTP 401)");
+            await Read();
+            Check(session.Connection.Current.Issue == FeedException.SignInMessage && session.Sample.Current.Owner == "" &&
+                session.Projects.Items.Count == 0 && session.Jobs.Items.Count == 0,
+                $"An HTTP 401 on {project} must clear the active profile");
+
+            async Task Read()
+            {
+                if (project == "a") session.Refresh(true);
+                else session.ScanOwners();
+                await Settled(session);
+            }
+        }
+
+        foreach (var (error, expected) in new[] {
+            ("Get https://api.github.com/repos/example/401/actions/runs/429: EOF", "GitHub unavailable"),
+            ("dial tcp 192.0.2.1:40304: timeout", "GitHub unavailable"),
+            ("Get https://api.github.com/repos/example/tool/actions/runs/404/jobs: EOF", "GitHub unavailable"),
+            ("HTTP 4010", "GitHub unavailable"),
+            ("To get started with GitHub CLI, please run: gh auth login", FeedException.SignInMessage),
+            ("HTTP 401: Bad credentials", FeedException.SignInMessage),
+            ("gh: Not Found (HTTP 404) for run 12401567", "Access unavailable"),
+            ("gh: Forbidden (HTTP 403)", "Access unavailable"),
+            ("gh: API rate limit exceeded (HTTP 403)", "Rate limited"),
+            ("gh: Too Many Requests (HTTP 429)", "Rate limited")
+        })
+            Check(GitHubCli.ClassifyError(error).Message == expected, $"Expected {expected} for {error}");
+        Console.WriteLine("PASS CLI status markers, login prompts and transport failures in both polling paths");
     }
 
     private static async Task BatchSwitch()
@@ -663,6 +712,7 @@ internal static partial class ProfileFixtures
         public string[] Repositories = ["e", "a", "b", "c", "d"];
         public string[] Running = [], PublicRepositories = [];
         public string? LimitedProject;
+        public (string Project, string Error)? CliJobError;
         public bool SwitchDuringRead, SwitchDuringDiscovery, SignedOut;
         public int Calls, Inventories, ContributorInventories, SwitchAtBudget;
         public (string Endpoint, string Outcome)? FailedRead;
@@ -748,6 +798,9 @@ internal static partial class ProfileFixtures
             }
             if (Running.Any(name => path.Contains($"/{name}/actions/", StringComparison.OrdinalIgnoreCase)))
             {
+                if (path.Contains("/jobs?") && CliJobError is { } failureForJob &&
+                    path.Contains($"/{failureForJob.Project}/actions/"))
+                    throw GitHubCli.ClassifyError(failureForJob.Error);
                 if (path.Contains("/jobs?"))
                     return Json(new { total_count = 1, jobs = new[] {
                         new { id = 8, status = "in_progress", labels = new[] { "macos-latest" } } } });
