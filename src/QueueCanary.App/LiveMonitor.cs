@@ -16,6 +16,8 @@ public sealed partial class MonitorSession
     private readonly ProfileStore profiles;
     private readonly Func<string, IUsageStore>? historyFor;
 
+    private const int RateLimitSeconds = 300;
+
     // Keep deadlines across account switches for the lifetime of this session.
     private sealed class AccountPolling
     {
@@ -134,7 +136,7 @@ public sealed partial class MonitorSession
     private async Task VerifyIdentity(GitHubAccount account, CancellationToken token, Action<int>? pendingPause = null)
     {
         token.ThrowIfCancellationRequested();
-        int until = Now + 300;
+        int until = Now + RateLimitSeconds;
         GitHubAccount current;
         try { current = await GitHubAccount.ReadAsync(api, token); }
         catch (AccountReadException error) when (error.Temporary)
@@ -197,7 +199,7 @@ public sealed partial class MonitorSession
             {
                 connection.Set(connection.Current with {
                     Refreshing = false, Issue = "Rate limited",
-                    NextRetry = Math.Max(connection.Current.NextRetry, polling.WatchedUntil)
+                    NextRetry = polling.WatchedUntil
                 });
                 Publish(false);
                 return;
@@ -230,11 +232,16 @@ public sealed partial class MonitorSession
         Stop();
         string issue = error is FeedException or AccountChangedException or AccountReadException
             ? error.Message : "Cannot load GitHub profile";
-        if (issue == "Rate limited") polling.PauseWatched(Now + 300);
         int deadline = polling.WatchedUntil;
-        // Keep the selected polling state through temporary failures, including
-        // retries before the first profile is ready.
-        if (error is not AccountReadException { Temporary: true } && issue != "Rate limited") ResetProfile();
+        // A failed login check cannot identify the account that hit the limit.
+        // Only VerifyIdentity applies the pending pause from a repository read.
+        bool temporaryLoginFailure = error is AccountReadException { Temporary: true };
+        if (temporaryLoginFailure)
+        {
+            deadline = Math.Max(deadline, connection.Current.NextRetry);
+            if (issue == "Rate limited") deadline = Math.Max(deadline, Now + RateLimitSeconds);
+        }
+        if (!temporaryLoginFailure && issue != "Rate limited") ResetProfile();
         else if (profile != null)
         {
             StartHistorySegment();

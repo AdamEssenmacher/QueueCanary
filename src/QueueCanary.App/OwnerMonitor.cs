@@ -139,7 +139,6 @@ public sealed partial class MonitorSession
                 catch (Exception error) when (error is AccountReadException or FeedException { SignInRequired: true })
                 {
                     token.ThrowIfCancellationRequested();
-                    if (error.Message == "Rate limited") polling.PauseDiscovery(Now + 300);
                     // HandleFailure cancels this scan and suppresses its final write.
                     // Keep the normal automatic interval if the profile survives.
                     if (error is AccountReadException { Temporary: true })

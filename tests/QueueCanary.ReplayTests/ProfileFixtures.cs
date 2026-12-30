@@ -115,6 +115,8 @@ internal static class ProfileFixtures
         await BudgetSwitch();
         await ActivationBackoff();
         await DiscoveryFailures();
+        await DiscoveryLoginRateLimit();
+        await LoginRateLimit();
         await WatchedCooldown();
         await DiscoverySchedule();
         await PendingClear();
@@ -402,8 +404,9 @@ internal static class ProfileFixtures
                 "A limited batch stops discovery before the next owner");
             if (limitedUser)
             {
-                Check(session.Connection.Current.Issue == "Rate limited" &&
-                    session.Projects.Items.Any(p => p.Watched && p.Stale), "Limited verification preserves stale rows");
+                Check(session.Connection.Current.Issue == "Rate limited" && session.Health.Current.RateLimitedUntil == 0 &&
+                    session.Projects.Items.Any(p => p.Watched && p.Stale),
+                    "Limited verification preserves stale rows and only the discovery batch’s pause");
                 continue;
             }
 
@@ -428,6 +431,81 @@ internal static class ProfileFixtures
                 "Returning to a limited account restores its discovery pause");
         }
         Console.WriteLine("PASS discovery sign-out, batch and identity rate limits, watchlist cooldown and account budget");
+    }
+
+    private static async Task DiscoveryLoginRateLimit()
+    {
+        var api = new Api();
+        var session = new MonitorSession(source: api);
+        session.SetLive(true);
+        await Settled(session);
+        api.Account = Other;
+        api.IdentityFailure = "Rate limited";
+        int calls = api.Calls;
+        session.ScanOwners();
+        await Settled(session);
+        Check(api.Calls == calls + 2 && session.Connection.Current.Issue == "Rate limited" &&
+            session.Connection.Current.NextRetry > session.Sample.Current.Second + 270,
+            "The budget read succeeded but its identity recheck was limited");
+        int retry = session.Connection.Current.NextRetry;
+        api.IdentityFailure = "GitHub timed out";
+        session.Refresh(true);
+        await Settled(session);
+        Check(session.Connection.Current.Issue == "GitHub timed out" && session.Connection.Current.NextRetry == retry &&
+            session.Health.Current.RateLimitedUntil == 0 && session.Coverage.Current.BlockedUntil == 0,
+            "An unknown login keeps its retry time without charging watched or discovery reads");
+        api.Account = Original;
+        session.Refresh(true);
+        await Settled(session);
+        int inventories = api.Inventories;
+        session.ScanOwners();
+        await Settled(session);
+        Check(session.Connection.Current.Updated > 0 && api.Inventories > inventories,
+            "The verified account can poll and scan again");
+        Console.WriteLine("PASS a limited identity recheck leaves both account budgets intact");
+    }
+
+    private static async Task LoginRateLimit()
+    {
+        foreach (bool paused in new[] { false, true })
+        {
+            var api = new Api { LimitOahu = paused };
+            var session = new MonitorSession(source: api);
+            session.SetLive(true);
+            await Settled(session);
+            int until = session.Health.Current.RateLimitedUntil;
+            Check(session.Connection.Current.Updated > 0 && (until > 0) == paused,
+                "Start with the expected account budget");
+
+            api.LimitOahu = false;
+            api.Account = Other;
+            api.IdentityFailure = "Rate limited";
+            int calls = api.Calls;
+            session.Refresh(true);
+            await Settled(session);
+            int retry = session.Connection.Current.NextRetry;
+            Check(api.Calls == calls + 1 && session.Connection.Current.Issue == "Rate limited" &&
+                retry > session.Sample.Current.Second + 270 && !session.Connection.Current.PersonalAvailable,
+                "An unknown login delays automatic refresh and leaves only stale data");
+            session.Refresh();
+            await Settled(session);
+            Check(api.Calls == calls + 1, "Automatic refresh respects the login retry time");
+
+            api.Account = Original;
+            calls = api.Calls;
+            session.Refresh(true);
+            await Settled(session);
+            int reads = api.Calls - calls;
+            if (paused)
+                Check(reads == 1 && session.Connection.Current.NextRetry == until,
+                    "Rechecking a paused login restores its verified deadline");
+            else
+                Check(reads > 1 && session.Connection.Current is { Updated: > 0, NextRetry: 0, Issue: "" },
+                    $"A healthy login should resume repository reads immediately, call count was {reads}");
+            Check(session.Sample.Current.Owner == Original.Login && session.Health.Current.RateLimitedUntil == until,
+                "An unverified login cannot change the previous account’s cooldown");
+        }
+        Console.WriteLine("PASS login rate limits delay automatic retries without charging the previous account");
     }
 
     private static async Task WatchedCooldown()
