@@ -333,7 +333,8 @@ internal static partial class ProfileFixtures
         clock.Advance(600);
         await Refresh(seventh);
         await Refresh(seventh);
-        Check(api.Reads(6) > reads && Only() is { Status: "Failed" } && flaky.Load(clock.Seconds).Runs.Any(r => r.Run.Id == 6),
+        Check(api.Reads(6) == reads + 1, "A forbidden recheck waits its turn too");
+        Check(Only() is { Status: "Failed" } && flaky.Load(clock.Seconds).Runs.Any(r => r.Run.Id == 6),
             "A forbidden recheck deletes nothing");
         api.Forbidden.Clear();
         api.Runs = api.Runs.Select(r => r.Id == 6 ? r with { Attempt = 2, Conclusion = "success", Updated = clock.Seconds } : r).ToArray();
@@ -376,10 +377,10 @@ internal static partial class ProfileFixtures
         await Settled(seventh);
         flaky.LoadGate.Set();
         await Quiet(seventh);
-        await Refresh(seventh);
         flaky.LoadGate = null;
         Check(Completed(seventh).Contains("Job 9") && flaky.Load(clock.Seconds).Runs.Any(r => r.Run.Id == 9 && r.Jobs.Length == 1),
-            "Finished work survives a slow load");
+            "Finished work is saved as soon as a slow load ends");
+        Check(seventh.Report.Current.Error == "", "Saving it reports no error");
 
         // A clear the disk refuses stays visible and is retried, even across an account switch.
         flaky.FailClears = true;

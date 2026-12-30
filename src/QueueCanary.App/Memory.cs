@@ -71,6 +71,8 @@ public sealed partial class MonitorSession
         early.Clear();
         Remember();
         Publish(false);
+        // Save what arrived during the load now. It adds no capacity reading.
+        if (unsaved.Count > 0) UpdateHistory(new(Now, historySession, [], null) { Finished = TakeUnsaved(), Deleted = deleted.ToArray() });
     }
 
     private void Remember()

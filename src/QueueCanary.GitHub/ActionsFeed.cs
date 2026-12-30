@@ -16,7 +16,7 @@ public sealed record ProjectSample(Repository Project, int Observed, Job[] Jobs,
     public long[] Deleted { get; init; } = [];
     /// Saved runs to reread even when nothing recent mentions their change.
     public Workflow[] Recheck { get; init; } = [];
-    /// Runs reread successfully in this refresh.
+    /// Runs that need no further reread for a while.
     public long[] Rechecked { get; init; } = [];
     public static ProjectSample Empty(Repository project) => new(project, 0, [], [], [], "Connecting");
 }
@@ -137,6 +137,8 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
             try { latest = ReadRun(await api.GetAsync($"{path}/{run.Id}", token)); }
             // A deleted run no longer decides anything.
             catch (FeedException e) when (e.NotFound) { }
+            // A forbidden read will not change soon, so it waits as long as a successful one.
+            catch (FeedException e) when (e.Message == "Access unavailable") { rechecked.Add(run.Id); continue; }
             // Everything else in this refresh is complete, so keep the last known result and try again later.
             catch (FeedException e) when (!e.SignInRequired && e.Message != "Rate limited") { continue; }
             rechecked.Add(run.Id);
