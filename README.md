@@ -34,7 +34,7 @@ QueueCanary stays in the Dock and Command-Tab switcher. Choose the bird on the r
 |---|---|
 | ⌘0 | Show or restore the dashboard |
 | ⌘1, ⌘2, ⌘3, ⌘4 | All jobs, queued, running, usage history |
-| ⌘F | Search the current list by job, workflow, repository, branch, runner label or result |
+| ⌘F | Search the current list by job, change, workflow, repository, branch, runner label or result |
 | Esc | Clear search or dismiss the selected job |
 | Return | Open the selected live job on GitHub |
 | ⌘R | Refresh or retry a failed check |
@@ -71,6 +71,7 @@ The original account keeps OAHU, Peerless, GoogleApisForiOSComponents and Plugin
 To change accounts, run `gh auth switch --hostname github.com` in Terminal, then press ⌘R. Each profile uses its own preferences and history partition keyed to the GitHub account ID. QueueCanary checks the account again before publishing refreshed data. If the identity changes mid-refresh, retry to connect to the new account.
 
 - Select a repository, job status or runner filter. Select a job and press Return or **Open on GitHub** to open the exact job. Runs without job records appear separately in the workflows menu. Watched repositories include jobs in active attempts, the newest completed run among the latest ten, and newly finished attempts for a final refresh. Other sources contribute active jobs only.
+- **Change** names the pull request or push behind each job. Search matches its title, number or branch. Runs from one pull request share a change across commits. Scheduled and manual runs stand alone. Changes don't affect capacity totals. Titles stay in memory and aren't saved.
 - **Watchlist** toggles the profile’s starting repositories and remembers the selection. Removing an owned repository moves it into background discovery. Other observations stay visible, and coverage remains partial until the next inventory check. The longest observed wait and watched queue count in the menu bar stay focused on watched projects.
 - Queue age starts at the first continuous observation. Missing samples interrupt the clock. A failed repository read retains existing rows, marks them stale, excludes them from fresh estimates and labels incomplete coverage. Temporary network failures and rate limits leave the last verified data visible as stale. Signing out, switching accounts or receiving an invalid identity clears the previous view. An owner with no successful observations shows unknown usage. The live history and the synthetic replay use separate data sources.
 - **Refresh** or Command-R checks now. Automatic checks wait 30 seconds after a refresh with a visible window or popover, and 120 seconds while hidden. Waiting, pending and requested run searches use a slower cadence. Requests are coalesced and failures back off. Closing the window keeps polling. Switch to demo or quit to stop.
@@ -106,6 +107,7 @@ The default debug build is under `src/QueueCanary.macOS/bin/Debug/net11.0-macos/
 
 - [History analysis](src/QueueCanary.Core/HistoryAnalysis.cs) computes time-weighted usage and wait statistics before reducing chart points. [Usage store](src/QueueCanary.App/UsageStore.cs) uses the system SQLite library.
 - [Core](src/QueueCanary.Core/Activity.cs) groups distinct hosted jobs by workflow owner. [Replay](src/QueueCanary.App/Replay.cs) supplies synthetic events and history.
+- [Changes](src/QueueCanary.Core/Changes.cs) groups workflow runs into pull requests and pushes for display. See the [design proposal](docs/design.md).
 - [Discovery](src/QueueCanary.GitHub/OwnerDiscovery.cs) separates personal and public owner queries. [Owner monitor](src/QueueCanary.App/OwnerMonitor.cs) schedules scans and builds capacity summaries.
 - [GitHub reader](src/QueueCanary.GitHub/ActionsFeed.cs) follows paginated runs and per-attempt jobs. [Live session](src/QueueCanary.App/LiveMonitor.cs) owns refresh and publishing on the UI thread.
 - [Shared .NET model](src/QueueCanary.App/Monitor.cs) defines one OAHU contract for both data sources. The app owns the session. Each screen gets a short-lived view model.

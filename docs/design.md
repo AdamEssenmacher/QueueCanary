@@ -1,6 +1,6 @@
 # QueueCanary design
 
-**Proposal · 30 December 2026 · Not built yet**
+**Proposal · 30 December 2026 · Step 1 of the build order is implemented**
 
 QueueCanary should answer one question from the menu bar: **what's happening with my changes, and what's in the way?**
 
@@ -26,17 +26,26 @@ Small teams and people who manage runners for a company are not the audience for
 | Finished jobs sit alongside live ones. | Live and failed changes come first. Passed changes are folded away. **All jobs** shows live jobs only by default. |
 | Coverage, sample age and limits are always on screen. | They live in Settings and appear only when missing data makes an answer uncertain. |
 | The app is read-only. | It can cancel and re-run after the user allows it. |
-| It expects one account and starts with four repositories. | Setup works for any account. |
+| It follows the signed-in account but picks its starting repositories. | Setup lets anyone choose their repositories. |
 
 ## What counts as a change
 
-A change is all the workflow runs that belong to the same pull request. Without a pull request, it's all the runs for the same commit on the same branch. Scheduled and manually started runs each count as their own change.
+A change is all the workflow runs that belong to the same pull request or push.
+
+| Run | Belongs to |
+|---|---|
+| `pull_request` or `pull_request_target` | Its source repository and branch. The pull request number is only a label. |
+| A push to a branch with a known pull request | That pull request's change |
+| Any other push | Its branch and commit |
+| Scheduled, manual or anything else | Its own change |
 
 - **Name:** the pull request or run title, with the repository and pull request number or branch underneath.
-- **New pushes:** the row for a pull request follows its newest commit. Older runs that are still going stay inside it because they still hold runners.
-- **Mine:** changes started by the signed-in account, including coding agents that use it. Everything else is folded into one line unless it holds a runner that the user's work needs.
+- **Why the number is only a label:** in live samples from December 2026, GitHub reported it for open pull requests and left it out for closed ones. Grouping by number would split a change when it closed. The app remembers a number it has already seen.
+- **New pushes:** the row for a pull request follows its newest commit. Only that commit's runs decide the result, and a workflow that ran twice on it counts once, by its latest run that wasn't skipped. Older runs that are still going stay inside the change because they still hold runners.
+- **Mine:** the signed-in account started the newest commit's first run, including through a coding agent that uses it. Re-running or labelling someone else's change doesn't make it mine. Scheduled runs are never mine, because GitHub credits them to whoever last edited the schedule. Everything else is folded into one line unless it holds a runner that the user's work needs.
 - **Finished:** no run in the change is queued, running or about to start for two checks in a row. This avoids announcing a result while a follow-up workflow is about to start. A run held for approval doesn't delay the result. If nothing failed and only approvals remain, the change shows "Needs approval" instead of passed.
 - **Fixed:** every workflow that failed has since passed for the same pull request, or on the same branch when there is no pull request. A later push counts even though it is its own change.
+- **Known limit:** two pull requests that reuse one branch name can appear as one change while runs from both are loaded.
 
 Grouping is for display only. Capacity still counts individual jobs, under the owner of each run.
 
@@ -207,14 +216,13 @@ Each step is its own pull request with offline replay coverage.
 | 3. Popover and bird | Replace the popover and menu bar item. | The replay shows each bird state. A wait names what is holding the runners, or says it can't tell. |
 | 4. Notifications | Add the alert rules. | A simulated clock covers thresholds, grouping, clearing, approval holds and waking from sleep. Nothing is announced twice, including after a restart. |
 | 5. Window | Replace the dashboard with Changes and its shared timeline. Rework the current table into All jobs. | A selected change or job stays selected through updates. Gaps in the data show as gaps. All jobs matches the capacity totals for the same owner and sample. |
-| 6. Setup | Remove the built-in account and repository assumptions. | A fresh account reaches a useful popover without editing code. |
+| 6. Setup | Let the user choose repositories, limits and alerts. Live monitoring already follows the signed-in account. | A fresh account reaches a useful popover without editing code. |
 | 7. Cancel and re-run | Add the first write requests. | Tests prove nothing is sent without permission and confirmation. |
 
-**What the code needs first.** The GitHub reader currently keeps a run's name, branch, number and status. It drops the title, commit, account and pull request. For each watched repository, it loads jobs for active runs and only the newest finished run, and the database saves no results. Steps 1 and 2 come first because the screens depend on them. The GitHub client only supports reads, so step 7 needs a separate write path.
+**Where the code stands.** Step 1 groups runs into changes and shows them in a Change column in the current job table. For each watched repository, the app still loads jobs for active runs and only the newest finished run, and the database saves no results. Step 2 comes next because the screens depend on it. The GitHub client only supports reads, so step 7 needs a separate write path.
 
 ## Open questions
 
 - **Should the bird turn red at the first failed job?** This design waits for the whole change to finish, which could delay the news by half an hour on a long run.
 - **Should Failed come above Waiting in the popover?** Waiting is first because explaining it is what makes this app different, but the bird treats failure as more urgent.
-- **Can runs from forks be matched to their pull requests reliably?** Check what GitHub returns for them during step 1. The fallback is grouping by branch and commit.
 - **How much does the extra history cost in API requests?** Measure it in step 2 against the existing request budget.

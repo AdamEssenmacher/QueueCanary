@@ -299,7 +299,11 @@ public sealed partial class MonitorSession
         int updated = samples.Where(s => s.Fresh).Select(s => s.Observed).DefaultIfEmpty().Min();
 
         var byProject = all.ToDictionary(s => s.Project);
-        jobs.Reconcile(rows.Select(j => ToRow(j, byProject[j.Project])));
+        var grouped = all.SelectMany(s => Change.Group(s.Project, s.Runs, s.Jobs, Login)).ToArray();
+        var links = Link(grouped);
+        jobs.Reconcile(rows.Select(j => ToRow(j, links.GetValueOrDefault((j.Project, j.RunId)), byProject[j.Project])));
+        changes.Reconcile(grouped.OrderBy(c => c.Status).Select(c =>
+            ToRow(c, Key(c.Project), !byProject[c.Project].Fresh)));
         projects.Reconcile((profile?.Projects ?? []).Concat(others.Select(s => s.Project)).Select(p =>
         {
             var source = byProject.GetValueOrDefault(p);
@@ -318,9 +322,18 @@ public sealed partial class MonitorSession
 
     private static string Key(Repository p) => p.Watched ? p.Id : $"{p.Owner}/{p.Id}";
 
-    private static JobRow ToRow(Job job, ProjectSample? source = null) =>
+    private static Dictionary<(Repository, long), Change> Link(IEnumerable<Change> grouped) =>
+        grouped.SelectMany(c => c.Runs.Select(run => (Key: (c.Project, run), Change: c)))
+            .ToDictionary(x => x.Key, x => x.Change);
+
+    private static ChangeRow ToRow(Change change, string repository, bool stale) =>
+        new(change.Id, repository, change.Project.Name, change.Name, change.Title, change.Branch, change.PullRequest,
+            change.Mine, change.Status.ToString(), change.Active, change.Running, change.Queued, stale);
+
+    private static JobRow ToRow(Job job, Change? change, ProjectSample? source = null) =>
         new(job.Id, source == null ? job.Project.Id : Key(job.Project), job.Project.Name, job.Name, job.Workflow, job.Branch,
             job.Run, job.Attempt, job.Status.ToString(), job.Labels, job.Runner is Runner.Mac or Runner.SelfHostedMac,
             job.Runner is Runner.SelfHostedMac or Runner.SelfHosted, job.Since, job.End ?? -1,
-            job.Hosted, job.Url, job.Conclusion, job.RawStatus, source is { Fresh: false } ? source.Observed : 0);
+            job.Hosted, job.Url, job.Conclusion, job.RawStatus, source is { Fresh: false } ? source.Observed : 0,
+            change?.Id ?? "", change?.Name ?? "", change?.Title ?? "");
 }

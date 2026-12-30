@@ -64,6 +64,38 @@ internal static partial class ProfileFixtures
         Console.WriteLine("PASS same-name watchlist edits preserve only in-scope owner coverage");
     }
 
+    private static async Task ChangeOwnership()
+    {
+        // One author's work in both accounts. Only the signed-in login decides whose it is.
+        var api = new Api { Running = ["oahu", "a"], Actor = Other.Login };
+        var session = new MonitorSession(ProfileStore.InMemory(), source: api);
+        session.SetLive(true);
+        await Settled(session);
+        Check(session.Changes.Items.Single() is { Repository: "oahu", Mine: false, Title: "Fixture change" },
+            "Another author's push is not mine");
+
+        api.Account = Other;
+        session.Refresh(true);
+        await Settled(session);
+        var change = session.Changes.Items.Single();
+        Check(change is { Repository: "a", Mine: true, Running: 1 }, "Changes follow the signed-in account");
+        Check(session.Jobs.Items.Single().ChangeKey == change.Key, "The job links to the new account's change");
+
+        api.IdentityFailure = "GitHub timed out";
+        session.Refresh(true);
+        await Settled(session);
+        Check(session.Changes.Items.Single() is { Mine: true, Stale: true },
+            "A temporary login failure keeps changes and marks them stale");
+
+        api.SignedOut = true;
+        session.Refresh(true);
+        await Settled(session);
+        Check(session.Changes.Items.Count == 0, "Signing out clears changes");
+        session.SetLive(false);
+        Check(session.Changes.Items.Any(c => c.Name == "#1093" && c.Mine), "The demo restores its own changes");
+        Console.WriteLine("PASS change ownership follows the signed-in account");
+    }
+
     private static async Task LoginRecovery()
     {
         foreach (int outage in new[] { 30, 870, 871 })

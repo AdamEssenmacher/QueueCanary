@@ -19,7 +19,30 @@ public static class Replay
 
     public static int StaleSeconds(int second) => second is >= 50 and < 57 ? second - 49 : 0;
 
-    public static IEnumerable<Job> At(int second, bool stress = false)
+    /// OAHU's two workflows share a pull request. The other projects have one change each.
+    public static IEnumerable<Workflow> Runs(IEnumerable<Job> jobs) => jobs.GroupBy(j => j.RunId).Select(g =>
+    {
+        var job = g.First();
+        bool done = g.All(j => j.Status == JobStatus.Completed);
+        var (trigger, title, number) = job.Project.Id switch
+        {
+            "oahu" => ("pull_request", "Host SwiftUI screens in AppKit", 1093),
+            "Plugin.Firebase" => ("pull_request", "Update the iOS sample", 412),
+            "sample-tools" => ("schedule", "Nightly tools", 0),
+            "AdamE.Firestore.Peerless" => ("push", "Prepare the mobile preview", 0),
+            _ => ("push", "Refresh Maps and Places bindings", 0)
+        };
+        return new Workflow(job.RunId, job.Attempt, job.Run, job.Workflow, job.Branch,
+            done ? "completed" : "in_progress", done ? "success" : "")
+        {
+            Origin = new(trigger, title, "demo", $"{job.Project.Owner}/{job.Project.Id}", Owner, number)
+        };
+    });
+
+    public static IEnumerable<Job> At(int second, bool stress = false) =>
+        Jobs(second, stress).Select(j => j with { RunId = j.Run });
+
+    private static IEnumerable<Job> Jobs(int second, bool stress)
     {
         if (stress)
         {

@@ -3,12 +3,15 @@ using QueueCanary.Core;
 
 namespace QueueCanary.GitHub;
 
-public sealed record Workflow(long Id, int Attempt, int Number, string Name, string Branch, string Status);
 public sealed record WaitingRun(Workflow Run, string Url);
 public sealed record ProjectSample(Repository Project, int Observed, Job[] Jobs, Workflow[] Active,
     WaitingRun[] Waiting, string Error = "", int CheckedWaits = 0)
 {
     public bool Fresh => Error.Length == 0;
+    /// Every run read in this sample, including finished runs whose jobs were not loaded.
+    public Workflow[] Runs { get; init; } = [];
+    /// The last retained run that was reread, so the next check continues below it.
+    public long Reread { get; init; }
     public static ProjectSample Empty(Repository project) => new(project, 0, [], [], [], "Connecting");
 }
 
@@ -95,6 +98,48 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
             if (latest.Status != "completed") active[key] = latest;
         }
 
+        var known = runs.ToDictionary(r => (r.Id, r.Attempt));
+        foreach (var (key, run) in targets) known[key] = run;
+        // Remember pull request numbers that GitHub stops reporting.
+        var numbers = prior.Runs.Where(r => r.Origin.PullRequest > 0)
+            .GroupBy(r => r.Id).ToDictionary(g => g.Key, g => g.First().Origin.PullRequest);
+        var current = known.Values.Select(r => r.Origin.PullRequest == 0 && numbers.TryGetValue(r.Id, out int number)
+            ? r with { Origin = r.Origin with { PullRequest = number } } : r).ToArray();
+        // Newer runs push finished ones off the page. While a change is still visible,
+        // keep the finished runs of its newest commit because they decide its result.
+        var finished = prior.Runs.Where(r => !r.Active && !known.ContainsKey((r.Id, r.Attempt)));
+        var seen = Change.Sort(current.Concat(finished))
+            .Where(g => g.Any(r => known.ContainsKey((r.Id, r.Attempt))))
+            .SelectMany(g =>
+            {
+                string newest = g.MaxBy(r => r.Id)!.Origin.Commit;
+                return g.Where(r => known.ContainsKey((r.Id, r.Attempt)) || r.Origin.Commit == newest);
+            }).ToArray();
+
+        // A rerun can start and finish between checks without appearing in any list. Reread a few
+        // retained runs that did not pass, on the same slower schedule as the waiting searches.
+        var stale = checkWaits ? seen.Where(r => !known.ContainsKey((r.Id, r.Attempt)) &&
+            r.Conclusion is not ("success" or "neutral" or "skipped"))
+            .OrderBy(r => prior.Reread > 0 && r.Id >= prior.Reread).ThenByDescending(r => r.Id).Take(5).ToArray() : [];
+        foreach (var run in stale)
+        {
+            Workflow? latest = null;
+            try { latest = ReadRun(await api.GetAsync($"{path}/{run.Id}", token)); }
+            // A deleted run no longer decides anything.
+            catch (FeedException e) when (e.Message == "Access unavailable") { }
+            // Everything else in this refresh is complete, so keep the last known result and try again later.
+            catch (FeedException e) when (!e.SignInRequired && e.Message != "Rate limited") { continue; }
+            // Approving a held run changes its result but not its attempt.
+            if (latest != null && (latest.Attempt, latest.Status, latest.Conclusion) == (run.Attempt, run.Status, run.Conclusion))
+                continue;
+            seen = seen.Where(r => r != run).ToArray();
+            if (latest == null) continue;
+            if (latest.Origin.PullRequest == 0)
+                latest = latest with { Origin = latest.Origin with { PullRequest = run.Origin.PullRequest } };
+            seen = [.. seen, latest];
+            if (latest.Active) active[(latest.Id, latest.Attempt)] = targets[(latest.Id, latest.Attempt)] = latest;
+        }
+
         var jobs = new Dictionary<string, Job>();
         var waiting = new List<WaitingRun>();
         var previous = prior.Jobs.ToDictionary(j => j.Id);
@@ -145,7 +190,9 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
             }
         }
         return new(project, Now, jobs.Values.ToArray(), active.Values.ToArray(), waiting.ToArray(),
-            CheckedWaits: checkWaits ? Now : prior.CheckedWaits);
+            CheckedWaits: checkWaits ? Now : prior.CheckedWaits) {
+                Runs = seen, Reread = stale.Length > 0 ? stale[^1].Id : prior.Reread
+            };
     }
 
     private async Task<List<JsonElement>> Pages(string prefix, string field, CancellationToken token)
@@ -175,7 +222,30 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
 
     private static Workflow ReadRun(JsonElement item) => new(item.GetProperty("id").GetInt64(),
         item.GetProperty("run_attempt").GetInt32(), item.GetProperty("run_number").GetInt32(),
-        Text(item, "name"), Text(item, "head_branch"), item.GetProperty("status").GetString()!);
+        Text(item, "name"), Text(item, "head_branch"), item.GetProperty("status").GetString()!, Text(item, "conclusion"))
+    {
+        Origin = new(Text(item, "event"), Text(item, "display_title"), Text(item, "head_sha"),
+            Nested(item, "head_repository", "full_name"), Nested(item, "actor", "login"), PullRequest(item)),
+        WorkflowId = Id(item, "workflow_id")
+    };
+
+    private static string Nested(JsonElement item, string name, string field) =>
+        item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Object ? Text(value, field) : "";
+
+    private static long Id(JsonElement item, params string[] path)
+    {
+        foreach (string name in path)
+            if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty(name, out item)) return 0;
+        return item.ValueKind == JsonValueKind.Number ? item.GetInt64() : 0;
+    }
+
+    // One commit can sit on several branches, and GitHub also lists pull requests opened inside forks.
+    // Only accept one from this run's branch into this repository.
+    private static int PullRequest(JsonElement item) =>
+        item.TryGetProperty("pull_requests", out var pulls) && pulls.ValueKind == JsonValueKind.Array
+            ? pulls.EnumerateArray().Where(p => Nested(p, "head", "ref") == Text(item, "head_branch") &&
+                    Id(p, "base", "repo", "id") is > 0 and var target && target == Id(item, "repository", "id"))
+                .Select(p => p.GetProperty("number").GetInt32()).FirstOrDefault() : 0;
 
     public static Runner Classify(string[] labels)
     {

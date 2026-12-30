@@ -89,7 +89,7 @@ struct Dashboard: View {
     private var rows: [JobRow] {
         let filtered = model.jobs.filter { job in
             let included = routes.includes(scope, repository: job.repository, status: job.status)
-            if !query.isEmpty && ![job.name, job.workflow, job.project, job.branch, job.labels, job.result]
+            if !query.isEmpty && ![job.name, job.workflow, job.project, job.branch, job.labels, job.result, job.changeName, job.changeTitle]
                 .contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return false }
             switch runner {
             case "macOS": return included && job.mac
@@ -228,7 +228,7 @@ struct Dashboard: View {
                     }
                 }.padding(5).frame(width: 155)
                     .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                    .help("Search jobs, repositories, workflows, branches, runners and results (⌘F)")
+                    .help("Search jobs, changes, repositories, workflows, branches, runners and results (⌘F)")
                 Picker("Runner", selection: $runner) {
                     ForEach(["All runners", "macOS", "Hosted", "Self-hosted"], id: \.self) { Text($0) }
                 }.labelsHidden().pickerStyle(.segmented).frame(width: 310)
@@ -346,11 +346,16 @@ struct Dashboard: View {
                     Image(systemName: job.symbol).foregroundStyle(job.tint).accessibilityHidden(true)
                     Text(job.result).lineLimit(1).help(statusMeaning(job.status))
                 }
-            }.width(min: 92, ideal: 98, max: 108)
+            }.width(min: 88, ideal: 92, max: 108)
             TableColumn("Job", value: \.job.name) { slot in
                 let job = slot.job
                 Text(job.name).fontWeight(.medium).lineLimit(1).help(job.name)
-            }.width(min: 145, ideal: 220)
+            }.width(min: 110, ideal: 180)
+            TableColumn("Change", value: \.job.changeTitle) { slot in
+                let job = slot.job
+                (Text(job.changeName) + Text("  \(job.changeTitle)").foregroundStyle(.secondary))
+                    .lineLimit(1).help("\(job.changeName) · \(job.changeTitle)")
+            }.width(min: 110, ideal: 180)
             TableColumn("Repository", value: \.job.project) { slot in
                 let job = slot.job
                 HStack(spacing: 4) {
@@ -360,7 +365,7 @@ struct Dashboard: View {
                             .help("Last sample \(job.frozen > 0 ? sample.second - job.frozen : sample.staleSeconds)s ago")
                     }
                 }.help(job.project)
-            }.width(min: 130, ideal: 200)
+            }.width(min: 90, ideal: 135)
             TableColumn("Runner", value: \.job.runnerTitle) { slot in
                 let job = slot.job
                 HStack(spacing: 5) {
@@ -368,7 +373,7 @@ struct Dashboard: View {
                         .foregroundStyle(.secondary)
                     Text(job.runnerTitle).lineLimit(1)
                 }.help(job.labels)
-            }.width(min: 132, ideal: 162)
+            }.width(min: 100, ideal: 125)
             TableColumn("Elapsed", value: \.job.elapsedOrder) { slot in
                 let job = slot.job
                 Text(job.duration(sample, stale: isStale(job))).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
