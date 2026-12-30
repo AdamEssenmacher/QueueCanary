@@ -37,6 +37,7 @@ public sealed partial class MonitorSession
     private ProjectSample[] samples = [];
     private CancellationTokenSource? request;
     private int lastAttempt;
+    private long? lastAccountId;
     private int failures;
     private static int Now => checked((int)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
 
@@ -90,7 +91,10 @@ public sealed partial class MonitorSession
             accounts.Add(account.Id, state);
         }
         polling = state;
-        failures = 0;
+        // An unsuccessful seed leaves no active profile. Keep its backoff until
+        // the same account succeeds or a different verified account takes over.
+        if (lastAccountId != account.Id) failures = 0;
+        lastAccountId = account.Id;
         var next = profiles.Load(account);
         if (next == null)
         {
@@ -101,6 +105,7 @@ public sealed partial class MonitorSession
             profiles.Save(next);
         }
         profile = next;
+        failures = 0;
         storage = historyFor?.Invoke(next.HistoryKey);
         filter = new(account.Login, true, 1);
         report.Set(EmptyReport(filter));

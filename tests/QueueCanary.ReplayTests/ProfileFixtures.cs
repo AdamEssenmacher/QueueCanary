@@ -108,6 +108,8 @@ internal static class ProfileFixtures
         Check(api.Calls == calls && session.Projects.Items.Count(p => p.Watched) == 4 &&
             session.Jobs.Items.All(j => j.Url == ""), "Return to the offline demo");
         await session.PendingHistory;
+        await BudgetSwitch();
+        await ActivationBackoff();
         await DiscoveryFailures();
         await WatchedCooldown();
         await DiscoverySchedule();
@@ -123,6 +125,57 @@ internal static class ProfileFixtures
             if (!session.Connection.Current.Refreshing && !session.Coverage.Current.Scanning) return;
         }
         throw new TimeoutException("Profile did not settle");
+    }
+
+    private static async Task BudgetSwitch()
+    {
+        // Nine background repositories force a second budget check between batches.
+        foreach (int switchAt in new[] { 1, 2 })
+        {
+            var api = new Api { SwitchAtBudget = switchAt };
+            var session = new MonitorSession(source: api);
+            session.SetLive(true);
+            await Settled(session);
+            Check(session.Sample.Current.Owner == Other.Login && session.Coverage.Current.Remaining == 50 &&
+                session.Coverage.Current.BlockedUntil > session.Sample.Current.Second + 1700,
+                $"Switch during budget check {switchAt} assigns the low budget only to its verified account");
+            api.Account = Original;
+            session.Refresh(true);
+            await Settled(session);
+            Check(session.Sample.Current.Owner == Original.Login && session.Coverage.Current.BlockedUntil == 0 &&
+                session.Coverage.Current.Remaining == 4000 && session.Coverage.Current.Personal.Checked == 12,
+                "The original account returns without inheriting another account’s discovery pause");
+        }
+        Console.WriteLine("PASS identity checks before caching initial and mid-scan budgets");
+    }
+
+    private static async Task ActivationBackoff()
+    {
+        var api = new Api { Account = Other, Repositories = [] };
+        var session = new MonitorSession(source: api);
+        session.SetLive(true);
+        await CheckDelay(30);
+        session.Refresh(true);
+        await CheckDelay(60);
+        session.Refresh(true);
+        await CheckDelay(120);
+        api.Account = new(501, "second-empty-account");
+        session.Refresh(true);
+        await CheckDelay(30);
+        api.Repositories = ["ready"];
+        session.Refresh(true);
+        await Settled(session);
+        Check(session.Connection.Current is { Issue: "", NextRetry: 0, PersonalAvailable: true },
+            "Successful activation clears backoff");
+        Console.WriteLine("PASS increasing activation delays and reset on account change or recovery");
+
+        async Task CheckDelay(int expected)
+        {
+            await Settled(session);
+            int delay = session.Connection.Current.NextRetry - session.Sample.Current.Second;
+            Check(session.Connection.Current.Issue.Contains("No owned repositories") &&
+                Math.Abs(delay - expected) <= 1, $"Expected {expected}s after empty inventory, got {delay}s");
+        }
     }
 
     private static async Task DiscoveryFailures()
@@ -323,7 +376,8 @@ internal static class ProfileFixtures
         public GitHubAccount Account = Original;
         public string[] Repositories = ["e", "a", "b", "c", "d"];
         public bool SwitchDuringRead, SwitchDuringDiscovery, SignedOut;
-        public int Calls, Inventories, ContributorInventories;
+        public int Calls, Inventories, ContributorInventories, SwitchAtBudget;
+        private int budgetChecks;
         public bool LimitBatch, LimitUserAfterBatch, LimitOahu, TimeoutAfterInventory;
         public string? SignOutAt, IdentityFailure;
         private bool limited;
@@ -344,11 +398,19 @@ internal static class ProfileFixtures
             if (path == "user" && limited && LimitUserAfterBatch) throw new FeedException("Rate limited");
             if (path == "user") return Json(new { login = Account.Login, id = Account.Id });
             if (path == "rate_limit")
-                return Json(new { resources = new { core = new { remaining = 4000, limit = 5000, reset = 0 } } });
+            {
+                if (++budgetChecks == SwitchAtBudget) Account = Other;
+                bool low = SwitchAtBudget != 0 && Account == Other;
+                int reset = low ? checked((int)DateTimeOffset.UtcNow.ToUnixTimeSeconds()) + 1800 : 0;
+                return Json(new { resources = new { core = new { remaining = low ? 50 : 4000, limit = 5000, reset } } });
+            }
             if (path.StartsWith("users/")) ContributorInventories++;
             if (path.StartsWith("user/repos"))
             {
                 Inventories++;
+                if (SwitchAtBudget != 0 && Account == Original)
+                    return Json(Enumerable.Range(1, 9).Select(i =>
+                        new { name = $"background-{i}", owner = new { login = Original.Login } }));
                 if (SignOutAt == "after inventory") SignedOut = true;
                 if (TimeoutAfterInventory) IdentityFailure = "GitHub timed out";
                 if (LimitBatch) return Json(new[] { new { name = "limited", owner = new { login = Account.Login } } });

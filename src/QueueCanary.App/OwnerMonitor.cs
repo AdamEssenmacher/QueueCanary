@@ -88,7 +88,7 @@ public sealed partial class MonitorSession
             {
                 try
                 {
-                    await CheckBudget(token);
+                    await CheckBudget(account, token);
                     var inventory = await Task.Run(() => discovery.ListAsync(account.Login, owner, watched, token), token);
                     await VerifyIdentity(account, token);
                     var prior = background.GetValueOrDefault(owner, []).ToDictionary(p => p.Project.Id,
@@ -104,7 +104,7 @@ public sealed partial class MonitorSession
                     int processed = 0;
                     foreach (var indices in order.Chunk(8))
                     {
-                        if (processed > 0) await CheckBudget(token);
+                        if (processed > 0) await CheckBudget(account, token);
                         var batch = indices.Select(i => current[i]).ToArray();
                         var result = await Task.Run(() => discovery.ReadBatchAsync(batch, token), token);
                         token.ThrowIfCancellationRequested();
@@ -184,10 +184,11 @@ public sealed partial class MonitorSession
         }
     }
 
-    private async Task CheckBudget(CancellationToken token)
+    private async Task CheckBudget(GitHubAccount account, CancellationToken token)
     {
         var current = await Task.Run(() => discovery.BudgetAsync(token), token);
-        token.ThrowIfCancellationRequested();
+        // A low budget can end the scan before inventory or job verification.
+        await VerifyIdentity(account, token);
         polling.Budget = current;
         if (!current.Low) return;
         polling.PauseDiscovery(Math.Max(Now + 60, current.Reset));
