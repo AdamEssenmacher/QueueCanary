@@ -27,6 +27,12 @@ for (int second = 0; second < 60; second++)
     var plugin = session.Projects.Items.Single(p => p.Key == Replay.Plugin.Id);
     Check(plugin.Running == (second < 45 ? 0 : 1), "External owner");
     Check(plugin.Stale == (second is >= 50 and < 57), "Retained data and recovery");
+    var oahu = session.Changes.Items.Single(c => c.Repository == Replay.Oahu.Id);
+    Check(oahu is { Name: "#1093", Mine: true, Status: "Running" }, "OAHU workflows form one change");
+    Check(jobs.Where(j => j.Repository == Replay.Oahu.Id).All(j => j.ChangeKey == oahu.Key), "Jobs link to their change");
+    Check(oahu.Running + oahu.Queued == jobs.Count(j => j.ChangeKey == oahu.Key), "Change counts");
+    Check(session.Changes.Items.Count == (second < 15 ? 4 : 5), "One change per demo project");
+    Check(second < 15 || !session.Changes.Items.Single(c => c.Repository == Replay.Other.Id).Mine, "Schedule is not mine");
     var row = jobs.Single(j => j.Key == selected.Key);
     Check(row.Status == (second < 30 ? "Queued" : "Running"), "Selected job transitions");
     Check((jobs.IndexOf(row) == 0) == (second < 30), "Selected job moves");
@@ -52,6 +58,7 @@ Check(Usage.ForOwner([job, job, selfHosted, external], Replay.Owner) == new Usag
 Console.WriteLine("PASS 60-second replay, owner isolation, stable keys, stale recovery and playback");
 
 await ActionsFixtures.Run();
+await ChangeFixtures.Run();
 await OwnerFixtures.Run();
 await ProfileFixtures.Run();
 HistoryFixtures.Run();
@@ -68,6 +75,9 @@ if (args.Contains("--live"))
     foreach (var project in result)
     {
         Console.WriteLine($"{project.Project.Name} {project.Error} {project.Active.Length} active runs, {project.Jobs.Length} jobs, {project.Waiting.Length} waiting runs");
+        var grouped = Change.Group(project.Project, project.Runs, project.Jobs, account.Login);
+        Console.WriteLine($"  {project.Runs.Length} runs in {grouped.Length} changes, {grouped.Count(c => c.Mine)} mine");
+        Check(project.Jobs.All(j => grouped.Count(c => c.Runs.Contains(j.RunId)) == 1), "Each live job has one change");
         foreach (var liveJob in project.Jobs.Where(j => j.Status != JobStatus.Completed).Take(10))
             Console.WriteLine($"{liveJob.Id} {liveJob.Status} {liveJob.Runner} {liveJob.Labels}");
     }

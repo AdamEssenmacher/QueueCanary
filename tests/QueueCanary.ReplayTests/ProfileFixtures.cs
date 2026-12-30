@@ -121,6 +121,7 @@ internal static partial class ProfileFixtures
         await WatchedCooldown();
         await PausedWatchlist();
         await SameNameAcrossOwners();
+        await ChangeOwnership();
         await TransitionMatrix();
         await LoginRecovery();
         await DiscoverySchedule();
@@ -712,6 +713,7 @@ internal static partial class ProfileFixtures
         public GitHubAccount Account = Original;
         public string[] Repositories = ["e", "a", "b", "c", "d"];
         public string[] Running = [], PublicRepositories = [];
+        public string Actor = Original.Login;
         public string? LimitedProject;
         public (string Project, string Error)? CliJobError;
         public bool SwitchDuringRead, SwitchDuringDiscovery, SignedOut;
@@ -807,7 +809,9 @@ internal static partial class ProfileFixtures
                         new { id = 8, status = "in_progress", labels = new[] { "macos-latest" } } } });
                 if (path.Contains("status=in_progress"))
                     return Json(new { total_count = 1, workflow_runs = new[] {
-                        new { id = 7, run_attempt = 1, run_number = 6, status = "in_progress" } } });
+                        new { id = 7, run_attempt = 1, run_number = 6, status = "in_progress", @event = "push",
+                            head_branch = "main", head_sha = "abc", display_title = "Fixture change",
+                            actor = new { login = Actor } } } });
             }
             return Json(new { total_count = 0, workflow_runs = Array.Empty<object>() });
         }

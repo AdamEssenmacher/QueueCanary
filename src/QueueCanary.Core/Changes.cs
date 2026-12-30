@@ -1,0 +1,90 @@
+namespace QueueCanary.Core;
+
+/// Where a workflow run came from. GitHub drops PullRequest once the pull request
+/// closes, so it labels a change but never identifies one.
+public sealed record Origin(string Event = "", string Title = "", string Commit = "", string Source = "",
+    string Actor = "", int PullRequest = 0);
+
+public sealed record Workflow(long Id, int Attempt, int Number, string Name, string Branch, string Status,
+    string Conclusion = "")
+{
+    public Origin Origin { get; init; } = new();
+    public bool Active => Status != "completed";
+}
+
+/// Ordered by how much attention a change needs.
+public enum ChangeStatus { Failed, Queued, Waiting, Running, Cancelled, Passed, Skipped }
+
+/// A pull request or push with its workflow runs. Display only: capacity counts jobs, never changes.
+public sealed record Change(string Id, Repository Project, string Title, string Branch, int PullRequest,
+    bool Mine, ChangeStatus Status, bool Active, int Running, int Queued, long[] Runs)
+{
+    public string Name => PullRequest > 0 ? $"#{PullRequest}" : Branch;
+
+    /// Group one repository's runs. Jobs may be missing for finished runs.
+    public static Change[] Group(Repository project, IEnumerable<Workflow> runs, IEnumerable<Job> jobs, string login)
+    {
+        // A rerun replaces the earlier attempt of the same run.
+        var latest = runs.GroupBy(r => r.Id).Select(g => g.MaxBy(r => r.Attempt)!).ToArray();
+        var pulls = latest.Where(r => r.Origin.Event == "pull_request" || IsPush(r) && r.Origin.PullRequest > 0)
+            .Select(Head).ToHashSet();
+        var byRun = jobs.ToLookup(j => (j.RunId, j.Attempt));
+
+        return latest.GroupBy(run => run.Origin.Event switch
+            {
+                "pull_request" or "push" when pulls.Contains(Head(run)) => $"pull/{Head(run)}",
+                "push" => $"push/{run.Branch}/{run.Origin.Commit}",
+                _ => $"run/{run.Id}"
+            })
+            .Select(group =>
+            {
+                // Run IDs increase. A rerun of an old commit must not make that commit current again.
+                var ordered = group.OrderByDescending(r => r.Id).ToArray();
+                var newest = ordered[0];
+                var current = ordered.Where(r => r.Origin.Commit == newest.Origin.Commit).ToArray();
+                var all = ordered.SelectMany(r => byRun[(r.Id, r.Attempt)]).ToArray();
+                // A push title is its commit message. Prefer the pull request's own title.
+                var named = ordered.FirstOrDefault(r => r.Origin.Event == "pull_request") ?? newest;
+                return new Change($"{project.Owner}/{project.Id}/{group.Key}", project,
+                    named.Origin.Title.Length > 0 ? named.Origin.Title : named.Name, newest.Branch,
+                    ordered.Select(r => r.Origin.PullRequest).FirstOrDefault(n => n > 0),
+                    // GitHub attributes a schedule to whoever last edited it.
+                    newest.Origin.Event != "schedule" &&
+                        string.Equals(newest.Origin.Actor, login, StringComparison.OrdinalIgnoreCase),
+                    Outcome(current, byRun), ordered.Any(r => r.Active),
+                    all.Count(j => j.Status == JobStatus.Running), all.Count(j => j.Status == JobStatus.Queued),
+                    ordered.Select(r => r.Id).ToArray());
+            })
+            .OrderBy(c => c.Status).ThenByDescending(c => c.Runs[0]).ToArray();
+    }
+
+    private static bool IsPush(Workflow run) => run.Origin.Event == "push";
+
+    // The source repository keeps equal branch names in different forks apart.
+    // A deleted fork has no source, so fall back to its author.
+    private static string Head(Workflow run) =>
+        $"{(run.Origin.Source.Length > 0 ? run.Origin.Source : "@" + run.Origin.Actor)}:{run.Branch}";
+
+    private static ChangeStatus Outcome(Workflow[] runs, ILookup<(long, int), Job> jobs)
+    {
+        // A finished run's own result decides. Its jobs may include tolerated failures.
+        if (runs.Any(r => r.Active ? jobs[(r.Id, r.Attempt)].Any(j => Failure(j.Conclusion)) : Failure(r.Conclusion)))
+            return ChangeStatus.Failed;
+        var active = runs.Where(r => r.Active).ToArray();
+        if (active.Length > 0)
+        {
+            var open = active.SelectMany(r => jobs[(r.Id, r.Attempt)]).Where(j => j.Status != JobStatus.Completed).ToArray();
+            if (open.Any(j => j.Status == JobStatus.Running)) return ChangeStatus.Running;
+            if (open.Any(j => j.Status == JobStatus.Queued)) return ChangeStatus.Queued;
+            if (open.Length > 0) return ChangeStatus.Waiting;
+            // GitHub has not created the next jobs yet.
+            return active.Any(r => r.Status == "in_progress") ? ChangeStatus.Running
+                : active.Any(r => r.Status == "queued") ? ChangeStatus.Queued : ChangeStatus.Waiting;
+        }
+        if (runs.Any(r => r.Conclusion == "action_required")) return ChangeStatus.Waiting;
+        if (runs.Any(r => r.Conclusion is "cancelled" or "stale")) return ChangeStatus.Cancelled;
+        return runs.All(r => r.Conclusion == "skipped") ? ChangeStatus.Skipped : ChangeStatus.Passed;
+    }
+
+    private static bool Failure(string conclusion) => conclusion is "failure" or "timed_out" or "startup_failure";
+}

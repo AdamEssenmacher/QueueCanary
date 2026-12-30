@@ -3,12 +3,13 @@ using QueueCanary.Core;
 
 namespace QueueCanary.GitHub;
 
-public sealed record Workflow(long Id, int Attempt, int Number, string Name, string Branch, string Status);
 public sealed record WaitingRun(Workflow Run, string Url);
 public sealed record ProjectSample(Repository Project, int Observed, Job[] Jobs, Workflow[] Active,
     WaitingRun[] Waiting, string Error = "", int CheckedWaits = 0)
 {
     public bool Fresh => Error.Length == 0;
+    /// Every run read in this sample, including finished runs whose jobs were not loaded.
+    public Workflow[] Runs { get; init; } = [];
     public static ProjectSample Empty(Repository project) => new(project, 0, [], [], [], "Connecting");
 }
 
@@ -95,6 +96,18 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
             if (latest.Status != "completed") active[key] = latest;
         }
 
+        // Keep a finished run while others for its commit continue, even after newer runs push it off the page.
+        var known = runs.ToDictionary(r => (r.Id, r.Attempt));
+        foreach (var (key, run) in targets) known[key] = run;
+        var commits = active.Values.Select(r => r.Origin.Commit).Where(c => c.Length > 0).ToHashSet();
+        foreach (var run in prior.Runs.Where(r => !r.Active && commits.Contains(r.Origin.Commit)))
+            known.TryAdd((run.Id, run.Attempt), run);
+        // Remember pull request numbers that GitHub stops reporting.
+        var numbers = prior.Runs.Where(r => r.Origin.PullRequest > 0)
+            .GroupBy(r => r.Id).ToDictionary(g => g.Key, g => g.First().Origin.PullRequest);
+        var seen = known.Values.Select(r => r.Origin.PullRequest == 0 && numbers.TryGetValue(r.Id, out int number)
+            ? r with { Origin = r.Origin with { PullRequest = number } } : r).ToArray();
+
         var jobs = new Dictionary<string, Job>();
         var waiting = new List<WaitingRun>();
         var previous = prior.Jobs.ToDictionary(j => j.Id);
@@ -145,7 +158,7 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
             }
         }
         return new(project, Now, jobs.Values.ToArray(), active.Values.ToArray(), waiting.ToArray(),
-            CheckedWaits: checkWaits ? Now : prior.CheckedWaits);
+            CheckedWaits: checkWaits ? Now : prior.CheckedWaits) { Runs = seen };
     }
 
     private async Task<List<JsonElement>> Pages(string prefix, string field, CancellationToken token)
@@ -175,7 +188,20 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
 
     private static Workflow ReadRun(JsonElement item) => new(item.GetProperty("id").GetInt64(),
         item.GetProperty("run_attempt").GetInt32(), item.GetProperty("run_number").GetInt32(),
-        Text(item, "name"), Text(item, "head_branch"), item.GetProperty("status").GetString()!);
+        Text(item, "name"), Text(item, "head_branch"), item.GetProperty("status").GetString()!, Text(item, "conclusion"))
+    {
+        Origin = new(Text(item, "event"), Text(item, "display_title"), Text(item, "head_sha"),
+            Nested(item, "head_repository", "full_name"), Nested(item, "actor", "login"), PullRequest(item))
+    };
+
+    private static string Nested(JsonElement item, string name, string field) =>
+        item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Object ? Text(value, field) : "";
+
+    // One commit can sit on several branches. Only accept the pull request for this run's branch.
+    private static int PullRequest(JsonElement item) =>
+        item.TryGetProperty("pull_requests", out var pulls) && pulls.ValueKind == JsonValueKind.Array
+            ? pulls.EnumerateArray().Where(p => Nested(p, "head", "ref") == Text(item, "head_branch"))
+                .Select(p => p.GetProperty("number").GetInt32()).FirstOrDefault() : 0;
 
     public static Runner Classify(string[] labels)
     {

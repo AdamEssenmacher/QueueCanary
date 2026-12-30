@@ -11,6 +11,7 @@ public interface IMonitor
     IOahuState<Destination> Destination { get; }
     IOahuState<OahuList<Reading>> History { get; }
     IOahuKeyedList<JobRow> Jobs { get; }
+    IOahuKeyedList<ChangeRow> Changes { get; }
     IOahuKeyedList<ProjectRow> Projects { get; }
     IOahuState<Connection> Connection { get; }
     IOahuState<SessionHealth> Health { get; }
@@ -39,18 +40,23 @@ public sealed record ProjectRow(string Key, string Owner, string Name, bool Watc
     int Running, int Queued, bool Stale, int Observed = 0, string Error = "", bool Preset = true) : IOahuKeyed;
 public sealed record JobRow(string Key, string Repository, string Project, string Name, string Workflow,
     string Branch, int Run, int Attempt, string Status, string Labels, bool Mac, bool SelfHosted,
-    int Since, int End, bool Hosted, string Url, string Conclusion, string RawStatus, int Frozen) : IOahuKeyed;
+    int Since, int End, bool Hosted, string Url, string Conclusion, string RawStatus, int Frozen,
+    string ChangeKey, string ChangeName, string ChangeTitle) : IOahuKeyed;
+public sealed record ChangeRow(string Key, string Repository, string Project, string Name, string Title,
+    string Branch, int PullRequest, bool Mine, string Status, bool Active, int Running, int Queued, bool Stale) : IOahuKeyed;
 
 public sealed partial class MonitorSession
 {
     private readonly StateSource<Snapshot> sample;
     private readonly KeyedListSource<ProjectRow> projects = new();
     private readonly KeyedListSource<JobRow> jobs = new();
+    private readonly KeyedListSource<ChangeRow> changes = new();
     private readonly StateSource<Destination> destination = new(new(0, ""));
     public IOahuState<Destination> Destination => destination;
     public IOahuState<Snapshot> Sample => sample;
     public IOahuKeyedList<ProjectRow> Projects => projects;
     public IOahuKeyedList<JobRow> Jobs => jobs;
+    public IOahuKeyedList<ChangeRow> Changes => changes;
     private readonly StateSource<OahuList<Reading>> history = new(Replay.History().ToOahuList());
     public IOahuState<OahuList<Reading>> History => history;
 
@@ -89,7 +95,11 @@ public sealed partial class MonitorSession
         var rows = Replay.At(second, stress).OrderBy(j => j.Status).ThenBy(j => j.Since).ToArray();
         var usage = Usage.ForOwner(rows, Replay.Owner);
         int stale = Replay.StaleSeconds(second);
-        jobs.Reconcile(rows.Select(j => ToRow(j)));
+        var grouped = Replay.Projects.SelectMany(p =>
+            Change.Group(p, Replay.Runs(rows.Where(j => j.Project == p)), rows.Where(j => j.Project == p), Replay.Owner)).ToArray();
+        var links = Link(grouped);
+        jobs.Reconcile(rows.Select(j => ToRow(j, links.GetValueOrDefault((j.Project, j.RunId)))));
+        changes.Reconcile(grouped.OrderBy(c => c.Status).Select(c => ToRow(c, c.Project.Id, c.Project == Replay.Plugin && stale > 0)));
         projects.Reconcile(Replay.Projects.Select(p => new ProjectRow(p.Id, p.Owner, p.Name, p.Watched,
             rows.Count(j => j.Project == p && j.Status == JobStatus.Running),
             rows.Count(j => j.Project == p && j.Status == JobStatus.Queued), p == Replay.Plugin && stale > 0)));
@@ -106,6 +116,7 @@ public sealed class MonitorViewModel(MonitorSession session, IOahuState<Snapshot
     public IOahuState<Destination> Destination => session.Destination;
     public IOahuState<OahuList<Reading>> History => session.History;
     public IOahuKeyedList<JobRow> Jobs => session.Jobs;
+    public IOahuKeyedList<ChangeRow> Changes => session.Changes;
     public IOahuKeyedList<ProjectRow> Projects => session.Projects;
     public IOahuState<Connection> Connection => session.Connection;
     public IOahuState<SessionHealth> Health => session.Health;
