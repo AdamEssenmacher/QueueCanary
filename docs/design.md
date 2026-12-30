@@ -34,15 +34,15 @@ A change is all the workflow runs that belong to the same pull request or push.
 
 | Run | Belongs to |
 |---|---|
-| From a pull request | Its source repository and branch. The pull request number is only a label. |
+| `pull_request` or `pull_request_target` | Its source repository and branch. The pull request number is only a label. |
 | A push to a branch with a known pull request | That pull request's change |
 | Any other push | Its branch and commit |
 | Scheduled, manual or anything else | Its own change |
 
 - **Name:** the pull request or run title, with the repository and pull request number or branch underneath.
 - **Why the number is only a label:** in live samples from December 2026, GitHub reported it for open pull requests and left it out for closed ones. Grouping by number would split a change when it closed. The app remembers a number it has already seen.
-- **New pushes:** the row for a pull request follows its newest commit. Only that commit's latest attempts decide the result. Older runs that are still going stay inside the change because they still hold runners.
-- **Mine:** the signed-in account started the newest commit's work, including through a coding agent that uses it. Re-running someone else's change doesn't make it mine. Scheduled runs are never mine, because GitHub credits them to whoever last edited the schedule. Everything else is folded into one line unless it holds a runner that the user's work needs.
+- **New pushes:** the row for a pull request follows its newest commit. Only that commit's runs decide the result, and a workflow that ran twice on it counts once, by its latest run that wasn't skipped. Older runs that are still going stay inside the change because they still hold runners.
+- **Mine:** the signed-in account started the newest commit's first run, including through a coding agent that uses it. Re-running or labelling someone else's change doesn't make it mine. Scheduled runs are never mine, because GitHub credits them to whoever last edited the schedule. Everything else is folded into one line unless it holds a runner that the user's work needs.
 - **Finished:** no run in the change is queued, running or about to start for two checks in a row. This avoids announcing a result while a follow-up workflow is about to start. A run held for approval doesn't delay the result. If nothing failed and only approvals remain, the change shows "Needs approval" instead of passed.
 - **Fixed:** every workflow that failed has since passed for the same pull request, or on the same branch when there is no pull request. A later push counts even though it is its own change.
 - **Known limit:** two pull requests that reuse one branch name can appear as one change while runs from both are loaded.

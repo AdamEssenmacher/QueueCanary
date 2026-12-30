@@ -12,8 +12,9 @@ internal static class ChangeFixtures
     {
         Grouping();
         Status();
+        Table();
         await Feed();
-        Console.WriteLine("PASS change grouping, ownership, superseded commits, reruns and closed pull requests");
+        Console.WriteLine("PASS change grouping, ownership, superseded commits, reruns, repeated workflows and closed pull requests");
     }
 
     private static void Assert(bool ok, string message)
@@ -23,8 +24,8 @@ internal static class ChangeFixtures
 
     private static Workflow Item(long id, string trigger, string commit = "a", string branch = "topic",
         string status = "completed", string conclusion = "success", string source = Home, string actor = Me,
-        int number = 0, int attempt = 1, string title = "Title") =>
-        new(id, attempt, (int)id, "CI", branch, status, conclusion)
+        int number = 0, int attempt = 1, string title = "Title", string workflow = "CI") =>
+        new(id, attempt, (int)id, workflow, branch, status, conclusion)
         {
             Origin = new(trigger, title, commit, source, actor, number)
         };
@@ -75,7 +76,7 @@ internal static class ChangeFixtures
             [Item(1, "pull_request", conclusion: "failure"), Item(2, "pull_request", "b")]);
         Expect(ChangeStatus.Passed, "A rerun replaces the failed attempt",
             [Item(1, "push", conclusion: "failure"), Item(1, "push", attempt: 2)]);
-        Expect(ChangeStatus.Failed, "One failed workflow fails the change", [Item(1, "push", conclusion: "failure"), Item(2, "push")]);
+        Expect(ChangeStatus.Failed, "One failed workflow fails the change", [Item(1, "push", conclusion: "failure"), Item(2, "push", workflow: "Lint")]);
         Expect(ChangeStatus.Failed, "A failed job shows before its run finishes",
             [Open(1)], Task(1, JobStatus.Completed, "failure"), Task(1, JobStatus.Running));
         Expect(ChangeStatus.Passed, "A tolerated job failure follows the run result",
@@ -89,6 +90,56 @@ internal static class ChangeFixtures
 
         var older = Group([Open(1), Item(2, "pull_request", "b")], Task(1, JobStatus.Running)).Single();
         Assert(older is { Status: ChangeStatus.Passed, Active: true, Running: 1 }, "An older run still holds a runner");
+    }
+
+    // Every event and result GitHub reports, in each combination that can share a commit.
+    private static void Table()
+    {
+        (string Event, bool Pull)[] events = [("pull_request", true), ("pull_request_target", true), ("push", true),
+            ("schedule", false), ("workflow_dispatch", false), ("workflow_run", false), ("check_run", false),
+            ("issue_comment", false), ("dynamic", false), ("merge_group", false)];
+        foreach (var (trigger, pull) in events)
+        {
+            var groups = Group([Item(1, "pull_request", number: 7), Item(2, trigger, workflow: "Other", number: pull ? 0 : 7)]);
+            Assert(groups.Length == (pull ? 1 : 2), $"{trigger} joins its pull request: {pull}");
+            Assert(groups.Single(c => c.Runs.Contains(2)).Mine == (trigger != "schedule"), $"Ownership of {trigger}");
+        }
+        Assert(Group([Item(1, "pull_request_target", title: "PR title"), Item(2, "push", title: "Commit message")]).Single().Title
+            == "PR title", "A target workflow supplies the pull request title");
+
+        (string Result, ChangeStatus Status)[] results = [("success", ChangeStatus.Passed), ("neutral", ChangeStatus.Passed),
+            ("skipped", ChangeStatus.Skipped), ("failure", ChangeStatus.Failed), ("timed_out", ChangeStatus.Failed),
+            ("startup_failure", ChangeStatus.Failed), ("cancelled", ChangeStatus.Cancelled), ("stale", ChangeStatus.Cancelled),
+            ("action_required", ChangeStatus.Waiting)];
+        // Worst first. A skipped workflow never hides another workflow's result.
+        ChangeStatus[] severity = [ChangeStatus.Failed, ChangeStatus.Waiting, ChangeStatus.Cancelled, ChangeStatus.Passed, ChangeStatus.Skipped];
+        foreach (string trigger in new[] { "pull_request", "pull_request_target", "push" })
+        foreach (var first in results)
+        {
+            Assert(Group([Item(1, trigger, conclusion: first.Result)]).Single().Status == first.Status, $"{trigger} {first.Result}");
+            foreach (var second in results)
+            {
+                string pair = $"{trigger} {first.Result} then {second.Result}";
+                Workflow older = Item(1, trigger, conclusion: first.Result), repeat = Item(2, trigger, conclusion: second.Result);
+                var expected = second.Status == ChangeStatus.Skipped ? first.Status : second.Status;
+                Assert(Group([older, repeat]).Single().Status == expected, $"The latest real run of a workflow decides: {pair}");
+                Assert(Group([repeat, older]).Single().Status == expected, $"Order does not matter: {pair}");
+
+                var other = repeat with { Name = "Lint" };
+                var worst = severity.First(x => x == first.Status || x == second.Status);
+                Assert(Group([older, other]).Single().Status == worst, $"Different workflows both count: {pair}");
+            }
+            var again = Group([Item(1, trigger, conclusion: first.Result), Item(2, trigger, status: "in_progress", conclusion: "")]).Single();
+            Assert(again is { Status: ChangeStatus.Running, Active: true }, $"A repeat in progress replaces {trigger} {first.Result}");
+        }
+
+        // The person who started the commit's work owns it, not whoever triggered something later.
+        Assert(Group([Item(1, "pull_request"), Item(2, "pull_request", actor: "helper", workflow: "Label")]).Single().Mine,
+            "A later trigger by someone else keeps my change mine");
+        Assert(!Group([Item(1, "pull_request", actor: "helper"), Item(2, "pull_request", workflow: "Label")]).Single().Mine,
+            "Labelling someone else's change does not make it mine");
+        Assert(Group([Item(1, "pull_request", actor: "helper"), Item(2, "pull_request", "b")]).Single().Mine,
+            "Ownership follows the newest commit");
     }
 
     private static async Task Feed()
@@ -136,7 +187,7 @@ internal static class ChangeFixtures
             return Change.Group(sample.Project, sample.Runs, sample.Jobs, Me).Single(c => c.Branch == "topic");
         }
 
-        PageRun failed = new(1, "a", "failure"), passed = new(3, "a", "success"), other = new(9, "z", "success", "other");
+        PageRun failed = new(1, "a", "failure"), passed = new(3, "a", "success", Name: "Lint"), other = new(9, "z", "success", "other");
         Assert((await Next("3,1", failed, passed with { Conclusion = null })).Status == ChangeStatus.Failed, "Failed sibling");
         Assert((await Next("9,3", failed, passed, other)).Status == ChangeStatus.Failed, "The last run finishing keeps the failure");
         Assert((await Next("9,3", failed, passed, other)).Status == ChangeStatus.Failed, "Later refreshes keep the failure");
@@ -150,12 +201,43 @@ internal static class ChangeFixtures
         Assert((await Next("9,1", old, current, other)) is { Status: ChangeStatus.Failed, Active: false },
             "An older run finishing cannot replace the newest result");
 
+        // A rerun can start and finish between checks without appearing in any list.
+        var time = new Clock();
+        feed = new ActionsFeed(api, time);
+        sample = ProjectSample.Empty(Replay.Oahu);
+        await Next("3,1", failed, passed);
+        Assert((await Next("9,3", failed, passed, other)).Status == ChangeStatus.Failed, "Retained failure");
+        var rerun = failed with { Attempt = 2, Conclusion = "success" };
+        api.Reads.Clear();
+        Assert((await Next("9,3", rerun, passed, other)).Status == ChangeStatus.Failed && api.Reads.Count == 0,
+            "Do not reread before the slower check is due");
+        time.Now = time.Now.AddMinutes(2);
+        Assert((await Next("9,3", rerun, passed, other)).Status == ChangeStatus.Passed && api.Reads.SequenceEqual([1L]),
+            "Find a rerun that passed between checks");
+        time.Now = time.Now.AddMinutes(2);
+        api.Reads.Clear();
+        await Next("9,3", rerun, passed, other);
+        Assert(api.Reads.Count == 0, "A passed run is not reread");
+
+        sample = ProjectSample.Empty(Replay.Oahu);
+        await Next("3,1", failed, passed);
+        time.Now = time.Now.AddMinutes(2);
+        Assert((await Next("9,3", passed, other)).Status == ChangeStatus.Passed, "A deleted run no longer decides the result");
+        feed = new ActionsFeed(api, TimeProvider.System);
+
         // Only the newest commit is retained, so a long-lived branch cannot grow without bound.
         for (int id = 10; id < 30; id++) await Next($"{id}", new PageRun(id, $"c{id}", "success"));
         Assert(sample.Runs.Length == 1, $"Superseded finished runs are dropped, kept {sample.Runs.Length}");
     }
 
-    private sealed record PageRun(long Id, string Commit, string? Conclusion, string Branch = "topic")
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed record PageRun(long Id, string Commit, string? Conclusion, string Branch = "topic", string Name = "CI",
+        int Attempt = 1)
     {
         public string Status => Conclusion == null ? "in_progress" : "completed";
     }
@@ -164,13 +246,14 @@ internal static class ChangeFixtures
     {
         public PageRun[] Runs = [];
         public long[] Page = [];
+        public readonly List<long> Reads = [];
 
         public Task<JsonElement> GetAsync(string path, CancellationToken cancellation)
         {
             static Task<JsonElement> Json(object o) => System.Threading.Tasks.Task.FromResult(JsonSerializer.SerializeToElement(o));
             static object Run(PageRun r) => new
             {
-                id = r.Id, run_number = 1, run_attempt = 1, name = "CI", head_branch = r.Branch, status = r.Status,
+                id = r.Id, run_number = 1, run_attempt = r.Attempt, name = r.Name, workflow_id = r.Name.Length, head_branch = r.Branch, status = r.Status,
                 conclusion = r.Conclusion, @event = "pull_request", display_title = "Ship it", head_sha = r.Commit,
                 actor = new { login = Me }, head_repository = new { full_name = Home }
             };
@@ -182,6 +265,12 @@ internal static class ChangeFixtures
             }
             if (path.EndsWith("runs?per_page=10"))
                 return Json(new { workflow_runs = Page.Select(id => Run(Runs.Single(r => r.Id == id))).ToArray() });
+            // The run itself, without an attempt, always describes the latest attempt.
+            if (long.TryParse(path[(path.LastIndexOf('/') + 1)..], out long id) && path.EndsWith($"/runs/{id}"))
+            {
+                Reads.Add(id);
+                return Json(Run(Runs.SingleOrDefault(r => r.Id == id) ?? throw new FeedException("Access unavailable")));
+            }
             var run = Runs.Single(r => path.Contains($"/runs/{r.Id}/"));
             return path.Contains("/jobs?")
                 ? Json(new { total_count = 1, jobs = new[] { new { id = run.Id, name = "Build", status = run.Status,
@@ -199,14 +288,20 @@ internal static class ChangeFixtures
         {
             Requests++;
             static Task<JsonElement> Json(object o) => System.Threading.Tasks.Task.FromResult(JsonSerializer.SerializeToElement(o));
+            // A pull request opened inside a fork can use this branch as its source.
+            static object Pull(int number, string branch, int target) => new
+            {
+                number, head = new { @ref = branch }, @base = new { repo = new { id = target } }
+            };
             object Run(long id, string status, string? conclusion, string branch = "topic") => new
             {
-                id, run_number = 1, run_attempt = 1, name = "CI", head_branch = branch, status, conclusion,
+                repository = new { id = 1 },
+                id, run_number = 1, run_attempt = 1, name = $"CI {id}", workflow_id = id, head_branch = branch, status, conclusion,
                 @event = "pull_request", display_title = "Ship it", head_sha = branch, actor = new { login = Me },
                 head_repository = new { full_name = Home },
                 pull_requests = Closed ? [] : new[]
                 {
-                    new { number = 9, head = new { @ref = "elsewhere" } }, new { number = 7, head = new { @ref = "topic" } }
+                    Pull(9, "elsewhere", 1), Pull(8, "topic", 2), Pull(7, "topic", 1)
                 }
             };
             if (path == "user") return Json(new { login = Me });

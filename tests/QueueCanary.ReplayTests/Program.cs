@@ -60,7 +60,7 @@ Console.WriteLine("PASS 60-second replay, owner isolation, stable keys, stale re
 await ActionsFixtures.Run();
 await ChangeFixtures.Run();
 await OwnerFixtures.Run();
-await ProfileFixtures.Run();
+UiThread.Run(ProfileFixtures.Run);
 HistoryFixtures.Run();
 if (args.Contains("--live"))
 {

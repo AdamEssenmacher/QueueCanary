@@ -10,6 +10,8 @@ public sealed record Workflow(long Id, int Attempt, int Number, string Name, str
 {
     public Origin Origin { get; init; } = new();
     public bool Active => Status != "completed";
+    /// The workflow file behind this run. Zero when unknown.
+    public long WorkflowId { get; init; }
 }
 
 /// Ordered by how much attention a change needs.
@@ -25,11 +27,11 @@ public sealed record Change(string Id, Repository Project, string Title, string 
     public static IEnumerable<IGrouping<string, Workflow>> Sort(IEnumerable<Workflow> runs)
     {
         var latest = runs.GroupBy(r => r.Id).Select(g => g.MaxBy(r => r.Attempt)!).ToArray();
-        var pulls = latest.Where(r => r.Origin.Event == "pull_request" || IsPush(r) && r.Origin.PullRequest > 0)
+        var pulls = latest.Where(r => IsPull(r) || IsPush(r) && r.Origin.PullRequest > 0)
             .Select(Head).ToHashSet();
         return latest.GroupBy(run => run.Origin.Event switch
         {
-            "pull_request" or "push" when pulls.Contains(Head(run)) => $"pull/{Head(run)}",
+            "pull_request" or "pull_request_target" or "push" when pulls.Contains(Head(run)) => $"pull/{Head(run)}",
             "push" => $"push/{run.Branch}/{run.Origin.Commit}",
             _ => $"run/{run.Id}"
         });
@@ -48,21 +50,31 @@ public sealed record Change(string Id, Repository Project, string Title, string 
                 var newest = ordered[0];
                 var current = ordered.Where(r => r.Origin.Commit == newest.Origin.Commit).ToArray();
                 var all = ordered.SelectMany(r => byRun[(r.Id, r.Attempt)]).ToArray();
+                // Whoever started the commit's work owns it. Someone else can trigger more later.
+                var starter = current[^1];
                 // A push title is its commit message. Prefer the pull request's own title.
-                var named = ordered.FirstOrDefault(r => r.Origin.Event == "pull_request") ?? newest;
+                var named = ordered.FirstOrDefault(IsPull) ?? newest;
                 return new Change($"{project.Owner}/{project.Id}/{group.Key}", project,
                     named.Origin.Title.Length > 0 ? named.Origin.Title : named.Name, newest.Branch,
                     ordered.Select(r => r.Origin.PullRequest).FirstOrDefault(n => n > 0),
                     // GitHub attributes a schedule to whoever last edited it.
-                    newest.Origin.Event != "schedule" &&
-                        string.Equals(newest.Origin.Actor, login, StringComparison.OrdinalIgnoreCase),
-                    Outcome(current, byRun), ordered.Any(r => r.Active),
+                    starter.Origin.Event != "schedule" &&
+                        string.Equals(starter.Origin.Actor, login, StringComparison.OrdinalIgnoreCase),
+                    Outcome(Deciding(current), byRun), ordered.Any(r => r.Active),
                     all.Count(j => j.Status == JobStatus.Running), all.Count(j => j.Status == JobStatus.Queued),
                     ordered.Select(r => r.Id).ToArray());
             })
             .OrderBy(c => c.Status).ThenByDescending(c => c.Runs[0]).ToArray();
     }
 
+    // The same workflow can run again on a commit, for example after reopening a pull request.
+    // Its latest run decides, unless that run was skipped and an earlier one was not.
+    private static Workflow[] Deciding(Workflow[] newestFirst) =>
+        newestFirst.GroupBy(r => (r.WorkflowId, r.Name, r.Origin.Event))
+            .Select(g => g.FirstOrDefault(r => r.Active || r.Conclusion != "skipped") ?? g.First()).ToArray();
+
+    // Both report the pull request's own branch and commit.
+    private static bool IsPull(Workflow run) => run.Origin.Event is "pull_request" or "pull_request_target";
     private static bool IsPush(Workflow run) => run.Origin.Event == "push";
 
     // The source repository keeps equal branch names in different forks apart.

@@ -114,6 +114,25 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
                 return g.Where(r => known.ContainsKey((r.Id, r.Attempt)) || r.Origin.Commit == newest);
             }).ToArray();
 
+        // A rerun can start and finish between checks without appearing in any list. Reread a few
+        // retained runs that did not pass, on the same slower schedule as the waiting searches.
+        var stale = checkWaits ? seen.Where(r => !known.ContainsKey((r.Id, r.Attempt)) &&
+            r.Conclusion is not ("success" or "neutral" or "skipped")).OrderByDescending(r => r.Id).Take(5).ToArray() : [];
+        foreach (var run in stale)
+        {
+            Workflow? latest = null;
+            try { latest = ReadRun(await api.GetAsync($"{path}/{run.Id}", token)); }
+            // A deleted run no longer decides anything.
+            catch (FeedException e) when (e.Message == "Access unavailable") { }
+            if (latest?.Attempt == run.Attempt) continue;
+            seen = seen.Where(r => r != run).ToArray();
+            if (latest == null) continue;
+            if (latest.Origin.PullRequest == 0)
+                latest = latest with { Origin = latest.Origin with { PullRequest = run.Origin.PullRequest } };
+            seen = [.. seen, latest];
+            if (latest.Active) active[(latest.Id, latest.Attempt)] = targets[(latest.Id, latest.Attempt)] = latest;
+        }
+
         var jobs = new Dictionary<string, Job>();
         var waiting = new List<WaitingRun>();
         var previous = prior.Jobs.ToDictionary(j => j.Id);
@@ -197,16 +216,26 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
         Text(item, "name"), Text(item, "head_branch"), item.GetProperty("status").GetString()!, Text(item, "conclusion"))
     {
         Origin = new(Text(item, "event"), Text(item, "display_title"), Text(item, "head_sha"),
-            Nested(item, "head_repository", "full_name"), Nested(item, "actor", "login"), PullRequest(item))
+            Nested(item, "head_repository", "full_name"), Nested(item, "actor", "login"), PullRequest(item)),
+        WorkflowId = Id(item, "workflow_id")
     };
 
     private static string Nested(JsonElement item, string name, string field) =>
         item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Object ? Text(value, field) : "";
 
-    // One commit can sit on several branches. Only accept the pull request for this run's branch.
+    private static long Id(JsonElement item, params string[] path)
+    {
+        foreach (string name in path)
+            if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty(name, out item)) return 0;
+        return item.ValueKind == JsonValueKind.Number ? item.GetInt64() : 0;
+    }
+
+    // One commit can sit on several branches, and GitHub also lists pull requests opened inside forks.
+    // Only accept one from this run's branch into this repository.
     private static int PullRequest(JsonElement item) =>
         item.TryGetProperty("pull_requests", out var pulls) && pulls.ValueKind == JsonValueKind.Array
-            ? pulls.EnumerateArray().Where(p => Nested(p, "head", "ref") == Text(item, "head_branch"))
+            ? pulls.EnumerateArray().Where(p => Nested(p, "head", "ref") == Text(item, "head_branch") &&
+                    Id(p, "base", "repo", "id") is > 0 and var target && target == Id(item, "repository", "id"))
                 .Select(p => p.GetProperty("number").GetInt32()).FirstOrDefault() : 0;
 
     public static Runner Classify(string[] labels)
