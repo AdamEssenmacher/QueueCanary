@@ -53,6 +53,8 @@ public sealed partial class AppDelegate
             for (int i = 0; i < 1450 && session.Coverage.Current.Scanning; i++) await Task.Delay(100);
             var owner = session.Coverage.Current.Personal;
             Console.WriteLine($"Owner coverage {owner.Checked}/{owner.Total}, {owner.Issue}");
+            foreach (var issue in session.Projects.Items.Where(p => p.Error != "").GroupBy(p => p.Error))
+                Console.WriteLine($"Incomplete coverage: {issue.Count()} {issue.Key}");
             Check(!session.Coverage.Current.Scanning && owner.Total > 3 && owner.Checked > 3, "Owner discovery");
             Check(session.Coverage.Current.Contributor.Total == 1, "Contributor remains partial");
             Check(session.Projects.Items.Select(p => p.Key).Distinct().Count() == session.Projects.Items.Count, "Unique project keys");
@@ -71,18 +73,32 @@ public sealed partial class AppDelegate
             Check(session.Jobs.Items.Select(j => j.Key).Distinct().Count() == session.Jobs.Items.Count, "Unique keys");
             Check(session.Sample.Current.MacLimit == 8, "Mac limit survived refresh");
             await WaitFor(() => session.Report.Current.AsOf >= session.Connection.Current.Updated);
-            Check(session.Report.Current.Error.Length == 0 && session.Report.Current.Samples > 0,
+            bool complete = owner.Checked == owner.Total && owner.Issue.Length == 0;
+            Check(session.Report.Current.Error.Length == 0 && (session.Report.Current.Samples > 0) == complete,
                 "SQLite report " + session.Report.Current.Error);
             session.SelectHistory(new(Replay.Plugin.Owner, false, 24));
             await WaitFor(() => session.Report.Current.Filter.Owner == Replay.Plugin.Owner);
             Check(session.Report.Current.Filter is { Mac: false, Hours: 24 }, "Contributor history filter");
+            Check(session.Report.Current.Error == "" && session.Report.Current.Samples > 0, "Contributor has saved samples");
             session.SelectHistory(new(Replay.Owner, true, 168));
             await WaitFor(() => session.Report.Current.Filter.Hours == 168);
-            Check(session.Report.Current.Samples > 0, "Seven-day capacity view");
+            Check((session.Report.Current.Samples > 0) == complete, "Seven-day capacity view reflects coverage");
             session.ClearHistory();
             await WaitFor(() => session.Report.Current.Samples == 0);
             Check(session.Report.Current.Error == "", "Isolated history cleared");
             Console.WriteLine("PASS live refresh, SQLite report, owner filters and clear");
+            var health = session.Health.Current;
+            Console.WriteLine($"Live session: {health.Requests} requests, {health.Failures} failures, {health.Refreshes} refreshes, {health.SkippedStarts} missed starts, {health.Disappeared} disappeared");
+            dashboard!.Close();
+            await Task.Delay(800);
+            using var process = System.Diagnostics.Process.GetCurrentProcess();
+            var cpu = process.TotalProcessorTime;
+            int tick = session.Sample.Current.Tick;
+            StartTimer();
+            await Task.Delay(3500);
+            timer!.Invalidate();
+            Check(session.Sample.Current.Tick == tick, "No hidden clock updates");
+            Console.WriteLine($"Hidden for 3.5s: {(process.TotalProcessorTime - cpu).TotalMilliseconds:F1} ms CPU, no UI ticks");
             session.SetLive(false);
             await Task.Delay(400);
             Check(!session.Connection.Current.Live && session.Jobs.Items.All(j => j.Url == ""), "Return to demo");
@@ -106,6 +122,10 @@ public sealed partial class AppDelegate
         {
             await Task.Delay(250);
             CheckScreens(0);
+            var app = AppKit.NSApplication.SharedApplication;
+            Check(app.ActivationPolicy == AppKit.NSApplicationActivationPolicy.Regular &&
+                app.MainMenu?.Count >= 5, "Foreground app with menu bar");
+            using var process = System.Diagnostics.Process.GetCurrentProcess();
             // The first popover calls OpenDashboard from Swift, then the dashboard calls Advance.
             status.Button!.PerformClick(this);
             await WaitFor(() => dashboard?.IsVisible == true && popover == null && samples.Current.Tick == 1);
@@ -116,9 +136,18 @@ public sealed partial class AppDelegate
             await Task.Delay(420);
             for (int i = 0; i < 50; i++)
             {
+                if (i == 0 || i == 25)
+                    app.Appearance = AppKit.NSAppearance.GetAppearance(new Foundation.NSString(i == 0 ? "NSAppearanceNameAqua" : "NSAppearanceNameDarkAqua"))
+                        ?? throw new InvalidOperationException("Missing system appearance");
                 TogglePopover(null, EventArgs.Empty);
                 await Task.Delay(i == 0 ? 500 : 60);
                 CheckScreens(2);
+                Check(session.Jobs.Items.Count == 100, "100-job replay");
+                if (i is 4 or 24 or 49)
+                {
+                    process.Refresh();
+                    Console.WriteLine($"Cycle {i + 1}: {process.WorkingSet64 / 1048576} MiB resident");
+                }
                 Check(popover?.Shown == true, $"popover opened {i}");
                 session.Advance();
                 await Task.Delay(i == 0 ? 180 : 40);
@@ -130,8 +159,14 @@ public sealed partial class AppDelegate
             dashboard!.Close();
             await Task.Delay(100);
             CheckScreens(0);
+            // Distinguish transient native views awaiting managed collection from retained views.
+            GC.Collect();
+            await Task.Delay(500);
+            process.Refresh();
+            Console.WriteLine($"After close and collection: {process.WorkingSet64 / 1048576} MiB resident");
             session.Advance();
-            ShowDashboard();
+            Check(ApplicationShouldHandleReopen(app, false), "Dock reopen");
+            Console.WriteLine("PASS regular activation, menu bar and dashboard reopen");
             await Task.Delay(400);
             CheckScreens(1);
             Check(session.Sample.Current.Tick == 52, "dashboard reopened");

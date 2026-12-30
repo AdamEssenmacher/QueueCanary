@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MonitorScreen: View {
     let model: Monitor
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let smoke = ProcessInfo.processInfo.arguments.contains("--smoke")
 
     var body: some View {
@@ -10,6 +11,7 @@ struct MonitorScreen: View {
             else { CanaryPopover(model: model) }
         }
         .background(Color(nsColor: .windowBackgroundColor))
+        .transaction { if reduceMotion { $0.disablesAnimations = true } }
         .onChange(of: model.connection.updated, initial: true) { _, updated in
             guard ProcessInfo.processInfo.arguments.contains("--live-smoke"), updated > 0 else { return }
             let expanded = model.expanded
@@ -50,17 +52,17 @@ extension JobRow {
     }
     var result: String {
         if status == "Completed" && !conclusion.isEmpty { return conclusion.capitalized }
-        if status == "Waiting" && !rawStatus.isEmpty { return rawStatus.capitalized }
+        if status == "Other" && !rawStatus.isEmpty { return rawStatus.capitalized }
         return status
     }
     var tint: Color {
         if conclusion == "failure" || conclusion == "timed_out" { return .red }
-        if status == "Waiting" || (!conclusion.isEmpty && conclusion != "success") { return .secondary }
+        if !["Running", "Queued", "Completed"].contains(status) || (!conclusion.isEmpty && conclusion != "success") { return .secondary }
         return status == "Queued" ? .orange : status == "Running" ? .blue : .green
     }
     var symbol: String {
         if conclusion == "failure" || conclusion == "timed_out" { return "xmark.circle.fill" }
-        if status == "Waiting" { return "hourglass" }
+        if !["Running", "Queued", "Completed"].contains(status) { return "hourglass" }
         if !conclusion.isEmpty && conclusion != "success" { return "minus.circle" }
         return status == "Queued" ? "clock" : status == "Running" ? "play.circle.fill" : "checkmark.circle.fill"
     }
@@ -175,7 +177,7 @@ struct CanaryPopover: View {
                     HStack {
                         Image(systemName: "clock").font(.title).foregroundStyle(.orange)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Waiting at least \(job.duration(sample))").font(.title3.bold()).monospacedDigit()
+                            Text("Queued for at least \(job.duration(sample))").font(.title3.bold()).monospacedDigit()
                             Text("\(job.project) · \(job.name) · \(job.runnerTitle)").font(.callout).lineLimit(1).truncationMode(.middle)
                         }
                         Spacer()

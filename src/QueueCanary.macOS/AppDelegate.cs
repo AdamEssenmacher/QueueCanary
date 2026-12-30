@@ -17,11 +17,12 @@ public sealed partial class AppDelegate : NSApplicationDelegate
     {
         if (Testing || NSProcessInfo.ProcessInfo.Arguments.Contains("--live-smoke"))
         {
-            session = Testing ? new() : new(store: new UsageStore(
+            session = Testing ? new(stress: true) : new(store: new UsageStore(
                 Path.Combine(Path.GetTempPath(), $"QueueCanary-test-{Guid.NewGuid():N}.sqlite3"), Replay.Owner));
             return;
         }
         var defaults = NSUserDefaults.StandardUserDefaults;
+        const string watchKey = "QueueCanary.Watched.v1";
         var values = defaults.StringForKey(PreferencesKey)?.Split(',');
         ReferenceLimits? saved = null;
         if (values is [var mac, var total, var otherMac, var otherTotal, var scope] &&
@@ -32,7 +33,9 @@ public sealed partial class AppDelegate : NSApplicationDelegate
             $"{value.Macs},{value.Hosted},{value.ContributorMacs},{value.ContributorHosted},{(value.IncludePublic ? 1 : 0)}",
             PreferencesKey), new UsageStore(Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library",
-                "Application Support", "QueueCanary", "history.sqlite3"), Replay.Owner));
+                "Application Support", "QueueCanary", "history.sqlite3"), Replay.Owner),
+            defaults.StringForKey(watchKey)?.Split(','),
+            ids => defaults.SetString(string.Join(",", ids), watchKey));
     }
     private NSStatusItem status = null!;
     private NSPopover? popover;
@@ -51,7 +54,7 @@ public sealed partial class AppDelegate : NSApplicationDelegate
     {
         NSApplication.Init();
         var app = NSApplication.SharedApplication;
-        app.ActivationPolicy = NSApplicationActivationPolicy.Accessory;
+        app.ActivationPolicy = NSApplicationActivationPolicy.Regular;
         using var host = new AppDelegate();
         app.Delegate = host;
         app.Run();
@@ -63,19 +66,20 @@ public sealed partial class AppDelegate : NSApplicationDelegate
             OnFailure = failure => Report(failure.Exception),
             OnFault = Report
         });
+        InstallMenu();
         status = NSStatusBar.SystemStatusBar.CreateStatusItem(NSStatusItemLength.Variable);
         var button = status.Button!;
         button.Image = NSImage.GetSystemSymbol("bird.fill", "QueueCanary");
         button.ImagePosition = NSCellImagePosition.ImageLeading;
         button.Activated += TogglePopover;
         samples = Testing ? new CountedState(session.Sample) : session.Sample;
-        statusSubscription = samples.Subscribe(new MenuIndicator(button, session));
+        statusSubscription = samples.Subscribe(new MenuIndicator(button, session, liveCommands));
 
         if (Testing)
             _ = ExerciseHost();
         else
         {
-            if (NSProcessInfo.ProcessInfo.Arguments.Contains("--live")) session.SetLive(true);
+            if (!NSProcessInfo.ProcessInfo.Arguments.Contains("--demo")) session.SetLive(true);
             ShowDashboard();
             if (NSProcessInfo.ProcessInfo.Arguments.Contains("--live-smoke"))
             {
@@ -84,19 +88,36 @@ public sealed partial class AppDelegate : NSApplicationDelegate
             }
             var workspace = NSWorkspace.SharedWorkspace.NotificationCenter;
             sleepObserver = workspace.AddObserver(NSWorkspace.WillSleepNotification, _ => {
-                session.Stop();
-                session.BreakHistory();
+                timer?.Invalidate();
+                timer = null;
+                session.Suspend();
             });
             wakeObserver = workspace.AddObserver(NSWorkspace.DidWakeNotification, _ => {
-                if (session.Connection.Current.Live) session.SetLive(true);
+                session.Resume();
+                StartTimer();
             });
             StartTimer();
         }
     }
 
-    private void StartTimer() =>
-        timer = NSTimer.CreateRepeatingScheduledTimer(TimeSpan.FromSeconds(1),
-            _ => session.Pulse(dashboard?.IsVisible == true || popover != null));
+    private void StartTimer(int seconds = 1)
+    {
+        timer?.Invalidate();
+        timer = NSTimer.CreateRepeatingScheduledTimer(TimeSpan.FromSeconds(seconds), _ =>
+        {
+            bool visible = dashboard is { IsVisible: true, IsMiniaturized: false } || popover != null;
+            session.Pulse(visible);
+            int interval = !visible && session.Connection.Current.Live ? 10 : 1;
+            if (interval != seconds) StartTimer(interval);
+        });
+    }
+
+    private void ResumeClock()
+    {
+        if (timer == null || !session.Connection.Current.Live) return;
+        session.Pulse();
+        StartTimer();
+    }
 
     private void Report(Exception error)
     {
@@ -104,12 +125,15 @@ public sealed partial class AppDelegate : NSApplicationDelegate
         if (Testing) Environment.Exit(1);
     }
 
-    private sealed class MenuIndicator(NSStatusBarButton button, MonitorSession session) : IObserver<Snapshot>
+    private sealed class MenuIndicator(NSStatusBarButton button, MonitorSession session, NSMenuItem[] liveCommands) : IObserver<Snapshot>
     {
         public void OnNext(Snapshot sample)
         {
             var state = session.Connection.Current;
-            button.Title = state.PersonalAvailable ? $" {sample.MacRunning}/{sample.MacLimit}" : " –";
+            foreach (var item in liveCommands)
+                if (item.Hidden == state.Live) item.Hidden = !state.Live;
+            var title = state.PersonalAvailable ? $" {sample.MacRunning}/{sample.MacLimit}" : " –";
+            if (button.Title != title) button.Title = title;
             if (!state.PersonalAvailable)
             {
                 button.ToolTip = state.Issue.Length > 0 ? state.Issue : "QueueCanary · Waiting for GitHub";
@@ -135,11 +159,12 @@ public sealed partial class AppDelegate : NSApplicationDelegate
         }
 
         var button = status.Button!;
+        ResumeClock();
         popupScreen = Screen(false);
         popover = new NSPopover
         {
             Behavior = NSPopoverBehavior.Transient,
-            Animates = !Testing,
+            Animates = !Testing && !NSWorkspace.SharedWorkspace.AccessibilityDisplayShouldReduceMotion,
             ContentViewController = popupScreen.ViewController,
             ContentSize = new CGSize(404, 518)
         };
@@ -170,6 +195,8 @@ public sealed partial class AppDelegate : NSApplicationDelegate
             var visible = NSScreen.MainScreen!.VisibleFrame;
             dashboard.SetContentSize(new CGSize(Math.Min(1160, visible.Width - 60), Math.Min(774, visible.Height - 75)));
             dashboard.Center();
+            if (!Testing && !NSProcessInfo.ProcessInfo.Arguments.Contains("--live-smoke"))
+                dashboard.FrameAutosaveName = "QueueCanaryDashboard";
             dashboard.WillClose += DashboardClosed;
         }
 
@@ -177,6 +204,8 @@ public sealed partial class AppDelegate : NSApplicationDelegate
             dashboard.OrderFrontRegardless();
         else
         {
+            ResumeClock();
+            if (dashboard.IsMiniaturized) dashboard.Deminiaturize(this);
             NSApplication.SharedApplication.Activate();
             dashboard.MakeKeyAndOrderFront(this);
         }

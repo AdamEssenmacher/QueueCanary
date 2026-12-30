@@ -6,10 +6,11 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>QueueCanary</AssemblyName>
     <ApplicationId>com.adamessenmacher.QueueCanary</ApplicationId>
-    <ApplicationVersion>1</ApplicationVersion>
-    <ApplicationDisplayVersion>0.0.1</ApplicationDisplayVersion>
+    <ApplicationVersion>2</ApplicationVersion>
+    <ApplicationDisplayVersion>0.1.0</ApplicationDisplayVersion>
   </PropertyGroup>
   <ItemGroup>
+    <BundleResource Include="QueueCanary.icns" LogicalName="QueueCanary.icns" />
     <ProjectReference Include="../QueueCanary.App/QueueCanary.App.csproj" />
     <ProjectReference Include="$(OahuRoot)macos/AdamE.Oahu.macOS/AdamE.Oahu.macOS.csproj" />
   </ItemGroup>

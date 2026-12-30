@@ -117,7 +117,10 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
                     "in_progress" => JobStatus.Running,
                     "queued" => JobStatus.Queued,
                     "completed" => JobStatus.Completed,
-                    _ => JobStatus.Waiting
+                    "waiting" => JobStatus.Waiting,
+                    "pending" => JobStatus.Pending,
+                    "requested" => JobStatus.Requested,
+                    _ => JobStatus.Other
                 };
                 if (run.Status == "completed" && status != JobStatus.Completed)
                     throw new FeedException("Run changing · retrying");
@@ -129,7 +132,7 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
                 if (status is JobStatus.Running or JobStatus.Completed)
                     since = started ?? end ?? observed;
                 else if (prior.Fresh && observed - prior.Observed <= 165 &&
-                         previous.TryGetValue(id, out var old) && old.Status == status)
+                         previous.TryGetValue(id, out var old) && old.Status == status && old.RawStatus == Text(item, "status"))
                     since = old.Since;
                 jobs[id] = new Job(id, project, Text(item, "name"), run.Name, run.Branch, run.Number, run.Attempt,
                     Classify(labels), string.Join(", ", labels), status, since, end, run.Id,

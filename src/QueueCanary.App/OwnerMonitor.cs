@@ -11,7 +11,7 @@ public sealed record Coverage(OwnerStats Personal, OwnerStats Contributor, bool 
 
 public sealed partial class MonitorSession
 {
-    private readonly OwnerDiscovery discovery = new(new GitHubCli(), TimeProvider.System);
+    private readonly OwnerDiscovery discovery;
     private readonly StateSource<Coverage> coverage;
     public IOahuState<Coverage> Coverage => coverage;
     private ReferenceLimits limits;
@@ -23,8 +23,15 @@ public sealed partial class MonitorSession
     private int nextScan;
     private int retryScan;
 
-    public MonitorSession(ReferenceLimits? initial = null, Action<ReferenceLimits>? save = null, IUsageStore? store = null)
+    public MonitorSession(ReferenceLimits? initial = null, Action<ReferenceLimits>? save = null, IUsageStore? store = null,
+        string[]? watchlist = null, Action<string[]>? saveWatchlist = null, bool stress = false, IGitHubApi? source = null)
     {
+        api = new(source ?? new GitHubCli());
+        feed = new(api, TimeProvider.System);
+        discovery = new(api, TimeProvider.System);
+        this.stress = stress;
+        this.saveWatchlist = saveWatchlist;
+        if (watchlist != null && enabled.Overlaps(watchlist)) enabled.IntersectWith(watchlist);
         limits = initial is { Valid: true } ? initial : new();
         persist = save;
         storage = store;
@@ -70,7 +77,7 @@ public sealed partial class MonitorSession
     // Separate cancellation and scheduling let the watched feed publish mid-scan.
     public void ScanOwners()
     {
-        if (!connection.Current.Live || scan != null || Now < retryScan || connection.Current.Updated == 0) return;
+        if (suspended || !connection.Current.Live || scan != null || Now < retryScan || connection.Current.Updated == 0) return;
         scan = new CancellationTokenSource();
         nextScan = 0;
         Publish(false);
@@ -108,6 +115,20 @@ public sealed partial class MonitorSession
                         var batch = indices.Select(i => current[i]).ToArray();
                         var result = await Task.Run(() => discovery.ReadBatchAsync(batch, token), token);
                         token.ThrowIfCancellationRequested();
+                        // Retry a transient failure once without repeating the whole inventory.
+                        if (!result.Any(s => s.Error == "Rate limited"))
+                        {
+                            var retry = Enumerable.Range(0, result.Length).Where(i =>
+                                result[i].Error is "GitHub timed out" or "GitHub unavailable" or "Run changing · retrying").ToArray();
+                            if (retry.Length > 0 && retry.Length <= 2)
+                            {
+                                await Task.Delay(1500, token);
+                                var failed = retry.Select(i => batch[i]).ToArray();
+                                var retried = await Task.Run(() => discovery.ReadBatchAsync(failed, token), token);
+                                token.ThrowIfCancellationRequested();
+                                for (int i = 0; i < retry.Length; i++) result[retry[i]] = retried[i];
+                            }
+                        }
                         for (int i = 0; i < indices.Length; i++) current[indices[i]] = result[i];
                         processed += result.Length;
                         Publish(false);

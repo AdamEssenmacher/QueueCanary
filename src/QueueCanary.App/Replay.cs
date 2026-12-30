@@ -19,8 +19,18 @@ public static class Replay
 
     public static int StaleSeconds(int second) => second is >= 50 and < 57 ? second - 49 : 0;
 
-    public static IEnumerable<Job> At(int second)
+    public static IEnumerable<Job> At(int second, bool stress = false)
     {
+        if (stress)
+        {
+            // A full table on every frame. Reorder real keyed rows on every event.
+            for (var i = 0; i < (second >= 15 ? 83 : 84); i++)
+            {
+                int slot = (i + second) % 84;
+                yield return new($"stress-{i}", Peerless, $"Fixture {i}", "Stress", "local", 106, 1,
+                    Runner.Linux, "ubuntu-latest", JobStatus.Completed, -900 + slot, -800 + slot);
+            }
+        }
         // The job ID stays fixed when the runner picks up this matrix entry.
         string[] cases = ["3, unbound", "3, selected", "2, selected",
             "4, selected", "4, unbound", "5, selected", "5, unbound", "6, selected", "6, unbound"];

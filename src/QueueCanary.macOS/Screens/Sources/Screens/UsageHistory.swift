@@ -41,8 +41,8 @@ struct UsageHistory: View {
             HStack {
                 Text("Usage history").font(.title.bold())
                 Spacer()
-                Button("Refresh", systemImage: "arrow.clockwise", action: model.refresh)
-                    .disabled(model.connection.refreshing || model.connection.nextRetry > model.sample.second)
+                Button(model.connection.issue.isEmpty ? "Refresh" : "Retry", systemImage: "arrow.clockwise", action: model.refresh)
+                    .disabled(model.connection.refreshing || model.health.rateLimitedUntil > model.sample.second)
                     .keyboardShortcut("r")
                 LimitsButton(model: model)
                 Menu {
@@ -169,6 +169,8 @@ private struct TrendChart: View {
                 }.frame(maxWidth: .infinity).frame(height: 146)
             } else {
                 chart.frame(height: 146)
+                    .accessibilityLabel("Running and queued jobs over time")
+                    .accessibilityValue("\(report.samples) complete checks, \(duration(report.monitored)) monitored. Gaps have no observations.")
             }
             HStack {
                 if let point = hit {

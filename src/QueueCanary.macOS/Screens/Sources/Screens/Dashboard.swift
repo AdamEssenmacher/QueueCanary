@@ -7,12 +7,17 @@ struct Dashboard: View {
     @State private var contributor = false
     @State private var othersExpanded = false
     @State private var runner = "All runners"
+    @State private var query = ""
+    @FocusState private var searching: Bool
+    @State private var diagnostics = false
+    @State private var settings = false
     @State private var selection: JobRow.ID?
-    @State private var sortOrder: [KeyPathComparator<JobRow>] = []
+    @State private var sortOrder: [KeyPathComparator<TableSlot>] = []
 
     init(model: Monitor) {
         self.model = model
-        let repository = model.destination.repository
+        let target = model.destination.repository
+        let repository = ["@find", "@diagnostics", "@settings"].contains(target) ? "" : target
         let startHistory = model.connection.live && ProcessInfo.processInfo.arguments.contains("--history")
         _scope = State(initialValue: startHistory && repository.isEmpty ? "@history" : repository)
         _contributor = State(initialValue: model.connection.live && model.projects.contains {
@@ -31,10 +36,19 @@ struct Dashboard: View {
         guard let scope, !scope.isEmpty else { return "All jobs" }
         return selectedProject?.name ?? scope
     }
+    // Give AppKit stable row positions. The selection and inspector always
+    // track a job ID, even when its position changes during a refresh.
+    private struct TableSlot: Identifiable {
+        let id: Int
+        let job: JobRow
+    }
+
     private var rows: [JobRow] {
         let otherKeys = Set(model.projects.filter { !$0.preset && $0.owner == sample.owner }.map(\.key))
         let filtered = model.jobs.filter { job in
             let included = scope == nil || scope == "" || scope == job.repository || scope == job.status || (scope == "@other" && otherKeys.contains(job.repository))
+            if !query.isEmpty && ![job.name, job.workflow, job.project, job.branch, job.labels, job.result]
+                .contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return false }
             switch runner {
             case "macOS": return included && job.mac
             case "Self-hosted": return included && job.selfHosted
@@ -43,14 +57,15 @@ struct Dashboard: View {
             }
         }
         guard let first = sortOrder.first else { return filtered }
-        if first.keyPath == \JobRow.elapsedOrder {
+        if first.keyPath == \TableSlot.job.elapsedOrder {
             return filtered.sorted { lhs, rhs in
                 let left = lhs.elapsed(sample, stale: isStale(lhs))
                 let right = rhs.elapsed(sample, stale: isStale(rhs))
                 return first.order == .forward ? left < right : left > right
             }
         }
-        return filtered.sorted(using: sortOrder)
+        return filtered.enumerated().map { TableSlot(id: $0.offset, job: $0.element) }
+            .sorted(using: sortOrder).map(\.job)
     }
 
     var body: some View {
@@ -63,6 +78,12 @@ struct Dashboard: View {
                 currentJobs
             }
         }
+        .sheet(isPresented: $diagnostics) { SessionDiagnostics(model: model) }
+        .sheet(isPresented: $settings) { OwnerSettings(model: model, tab: 0) }
+        .onExitCommand {
+            if searching || !query.isEmpty { query = ""; searching = false }
+            else { selection = nil }
+        }
         .onChange(of: scope) { _, selected in
             guard selected != "@history" else { return }
             if let project = model.projects.first(where: { $0.key == selected }) {
@@ -71,6 +92,16 @@ struct Dashboard: View {
         }
         .onChange(of: live) { _, _ in contributor = false }
         .onChange(of: model.destination) { _, target in
+            switch target.repository {
+            case "@find":
+                if scope == "@history" { scope = "" }
+                DispatchQueue.main.async { searching = true }
+                return
+            case "@settings": settings = true; return
+            case "@diagnostics": diagnostics = true; return
+            default: break
+            }
+            query = ""
             scope = target.repository
             if target.repository == "@other" || model.projects.contains(where: { $0.key == target.repository && !$0.watched }) { othersExpanded = true }
             runner = "All runners"
@@ -85,7 +116,7 @@ struct Dashboard: View {
                 print("PASS project route")
                 fflush(stdout)
             }
-            if tick == 2, let job = rows.first(where: { $0.id == selection }),
+            if tick == 2, rows.count == 100, let job = rows.first(where: { $0.id == selection }),
                job.key == "mac-3", job.status == "Running", rows.first?.id != selection {
                 print("PASS table selection")
             }
@@ -133,6 +164,16 @@ struct Dashboard: View {
                 Text(title).font(.title3.bold()).lineLimit(1)
                 Text("\(rows.count)").foregroundStyle(.secondary).monospacedDigit()
                 Spacer()
+                HStack(spacing: 4) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                    TextField("Find jobs", text: $query).textFieldStyle(.plain).focused($searching)
+                    if !query.isEmpty {
+                        Button("Clear search", systemImage: "xmark.circle.fill") { query = "" }
+                            .buttonStyle(.plain).labelStyle(.iconOnly)
+                    }
+                }.padding(5).frame(width: 155)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                    .help("Search jobs, repositories, workflows, branches, runners and results (⌘F)")
                 Picker("Runner", selection: $runner) {
                     ForEach(["All runners", "macOS", "Hosted", "Self-hosted"], id: \.self) { Text($0) }
                 }.labelsHidden().pickerStyle(.segmented).frame(width: 310)
@@ -143,17 +184,22 @@ struct Dashboard: View {
                     .padding(.horizontal, 20).padding(.bottom, 8)
             }
             ScrollViewReader { proxy in
-                // Reset the native table on navigation, preserving identity during job updates.
-                jobTable.id(scope).onChange(of: rows.map(\.id)) { _, ids in
-                    if let selection, ids.contains(selection) {
-                        // AppKit must finish reconciling table rows before scrolling.
-                        DispatchQueue.main.async { proxy.scrollTo(selection) }
+                jobTable.id(scope).onChange(of: rows.map(\.id), initial: true) { _, ids in
+                    DispatchQueue.main.async {
+                        if let selection, let index = ids.firstIndex(of: selection) { proxy.scrollTo(index) }
                     }
                 }
             }
             Divider()
             details
         }
+    }
+
+    private var statuses: [String] {
+        let additional = ["Waiting", "Pending", "Requested", "Other"].filter { status in
+            scope == status || model.jobs.contains { $0.status == status }
+        }
+        return ["Queued", "Running"] + additional + ["Completed"]
     }
 
     private var sidebar: some View {
@@ -165,9 +211,10 @@ struct Dashboard: View {
                         Label("Usage history", systemImage: "chart.xyaxis.line").tag("@history")
                     }
                     Label("All jobs", systemImage: "square.grid.2x2").badge(model.jobs.count).tag("")
-                    ForEach(model.connection.live ? ["Queued", "Running", "Waiting", "Completed"] : ["Queued", "Running", "Completed"], id: \.self) { status in
-                        Label(status, systemImage: status == "Queued" ? "clock" : status == "Running" ? "play.circle" : status == "Waiting" ? "hourglass" : "checkmark.circle")
+                    ForEach(statuses, id: \.self) { status in
+                        Label(status, systemImage: status == "Queued" ? "clock" : status == "Running" ? "play.circle" : status == "Completed" ? "checkmark.circle" : "hourglass")
                             .badge(model.jobs.filter { $0.status == status }.count).tag(status)
+                            .help(statusMeaning(status))
                     }
                 }
                 Section(sample.owner) {
@@ -215,7 +262,8 @@ struct Dashboard: View {
                     model.setLive(!model.connection.live)
                 }.buttonStyle(.borderless)
                 Spacer()
-                Button("Quit", action: model.quit).buttonStyle(.borderless).keyboardShortcut("q")
+                Button("Session diagnostics", systemImage: "info.circle") { diagnostics = true }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Session diagnostics (⌘D)")
             }.padding(16)
         }.background(Color.secondary.opacity(0.045))
     }
@@ -231,17 +279,25 @@ struct Dashboard: View {
     }
 
     private var jobTable: some View {
-        Table(rows, selection: $selection, sortOrder: $sortOrder) {
-            TableColumn("Status", value: \.result) { job in
+        let jobs = rows
+        let slots = jobs.enumerated().map { TableSlot(id: $0.offset, job: $0.element) }
+        let highlight = Binding<Int?>(
+            get: { jobs.firstIndex { $0.id == selection } },
+            set: { index in selection = index.flatMap { jobs.indices.contains($0) ? jobs[$0].id : nil } })
+        return Table(slots, selection: highlight, sortOrder: $sortOrder) {
+            TableColumn("Status", value: \.job.result) { slot in
+                let job = slot.job
                 HStack(spacing: 6) {
-                    Image(systemName: job.symbol).foregroundStyle(job.tint)
-                    Text(job.result).lineLimit(1)
+                    Image(systemName: job.symbol).foregroundStyle(job.tint).accessibilityHidden(true)
+                    Text(job.result).lineLimit(1).help(statusMeaning(job.status))
                 }
             }.width(min: 92, ideal: 98, max: 108)
-            TableColumn("Job", value: \.name) { job in
+            TableColumn("Job", value: \.job.name) { slot in
+                let job = slot.job
                 Text(job.name).fontWeight(.medium).lineLimit(1).help(job.name)
             }.width(min: 145, ideal: 220)
-            TableColumn("Repository", value: \.project) { job in
+            TableColumn("Repository", value: \.job.project) { slot in
+                let job = slot.job
                 HStack(spacing: 4) {
                     Text(job.project).lineLimit(1).truncationMode(.middle)
                     if isStale(job) {
@@ -250,26 +306,41 @@ struct Dashboard: View {
                     }
                 }.help(job.project)
             }.width(min: 130, ideal: 200)
-            TableColumn("Runner", value: \.runnerTitle) { job in
+            TableColumn("Runner", value: \.job.runnerTitle) { slot in
+                let job = slot.job
                 HStack(spacing: 5) {
                     Image(systemName: job.selfHosted ? "macmini" : job.mac ? "desktopcomputer" : "terminal")
                         .foregroundStyle(.secondary)
                     Text(job.runnerTitle).lineLimit(1)
                 }.help(job.labels)
             }.width(min: 132, ideal: 162)
-            TableColumn("Elapsed", value: \.elapsedOrder) { job in
+            TableColumn("Elapsed", value: \.job.elapsedOrder) { slot in
+                let job = slot.job
                 Text(job.duration(sample, stale: isStale(job))).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
             }.width(66)
         }
         .tableStyle(.inset(alternatesRowBackgrounds: true))
         .overlay {
             if rows.isEmpty {
-                if model.connection.refreshing {
+                if !query.isEmpty || runner != "All runners" {
+                    VStack {
+                        Label("No matching jobs", systemImage: "magnifyingglass").font(.headline)
+                        Button("Clear filters") { query = ""; runner = "All runners" }
+                    }
+                } else if model.connection.refreshing {
                     ProgressView("Checking GitHub Actions…")
                 } else if !model.connection.issue.isEmpty {
-                    ContentUnavailableView("GitHub data unavailable", systemImage: "exclamationmark.triangle")
+                    VStack {
+                        Label("GitHub data unavailable", systemImage: "exclamationmark.triangle")
+                        Text(model.connection.issue).font(.callout).foregroundStyle(.secondary)
+                        Button("Retry", action: model.refresh).disabled(model.health.rateLimitedUntil > sample.second)
+                    }
                 } else {
-                    ContentUnavailableView("No matching jobs", systemImage: "tray")
+                    VStack {
+                        Label("No jobs in this view", systemImage: "tray").font(.headline)
+                        if scope != "" { Button("Show all jobs") { scope = "" } }
+                        else { Text("New activity will appear here automatically.").foregroundStyle(.secondary) }
+                    }
                 }
             }
         }
@@ -292,6 +363,7 @@ struct Dashboard: View {
                 }
                 Text("\(job.project)  ·  \(job.labels)  ·  \(job.status == "Queued" ? "Observed wait ≥" : job.result) \(job.duration(sample, stale: isStale(job)))")
                     .font(.callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                Text(statusMeaning(job.status)).font(.callout).foregroundStyle(.secondary)
             }.padding(.horizontal, 18).padding(.vertical, 12)
         } else {
             HStack {

@@ -37,9 +37,9 @@ struct SessionControls: View {
                         }
                     } label: { Label("Watchlist", systemImage: "eye") }.fixedSize()
                 }
-                Button("Refresh", systemImage: "arrow.clockwise", action: model.refresh)
+                Button(model.connection.issue.isEmpty ? "Refresh" : "Retry", systemImage: "arrow.clockwise", action: model.refresh)
                     .keyboardShortcut("r")
-                    .disabled(model.connection.refreshing || model.connection.nextRetry > model.sample.second)
+                    .disabled(model.connection.refreshing || model.health.rateLimitedUntil > model.sample.second)
                 if !model.expanded {
                     Button("Demo") { model.setLive(false) }.buttonStyle(.borderless)
                 }
@@ -92,6 +92,9 @@ struct LiveProjects: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(project.name)
+                    .accessibilityValue(project.error.isEmpty ? "\(project.running) running, \(project.queued) queued" : project.availability(model.sample))
+                    .accessibilityAddTraits(scope == project.key ? .isSelected : [])
                     .help(project.error.isEmpty ? "\(project.owner)/\(project.key)" : project.availability(model.sample))
                 }
             }

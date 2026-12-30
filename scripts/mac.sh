@@ -3,14 +3,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 command=${1:-build}
 case "$command" in
-    build|run|live|live-smoke|smoke|prepare|host-smoke) ;;
-    *) echo 'Usage: scripts/mac.sh [prepare|build|run|live|live-smoke|smoke|host-smoke]' >&2; exit 2 ;;
+    build|install|run|live|live-smoke|smoke|prepare|host-smoke) ;;
+    *) echo 'Usage: scripts/mac.sh [prepare|build|install|run|live|live-smoke|smoke|host-smoke]' >&2; exit 2 ;;
 esac
 oahu="$PWD/external/oahu"
 runtime="$PWD/artifacts/runtime"
 project=src/QueueCanary.macOS
 links="$project/Screens/.oahu"
 config=${CONFIGURATION:-Debug}
+if [[ "$command" == install ]]; then config=Release; fi
 if [[ ! -f "$oahu/src/swift/build-xcframeworks.sh" ]]; then
     echo 'Initialize OAHU with git submodule update --init --recursive' >&2
     exit 1
@@ -44,7 +45,36 @@ dotnet build "$project" -c "$config"
 app="$project/bin/$config/net11.0-macos/osx-arm64/QueueCanary.app"
 codesign --verify --deep --strict "$app"
 case "$command" in
-    live) open -n "$app" --args --live ;;
+    install)
+        mkdir -p "$HOME/Applications"
+        destination="$HOME/Applications/QueueCanary.app"
+        if [[ -e "$destination" || -L "$destination" ]]; then
+            if [[ -L "$destination" || "$(plutil -extract CFBundleIdentifier raw "$destination/Contents/Info.plist")" != com.adamessenmacher.QueueCanary ]]; then
+                echo "Unexpected app at $destination. Installation stopped." >&2
+                exit 1
+            fi
+            if pgrep -x QueueCanary >/dev/null; then
+                echo "Quit QueueCanary with Command-Q before updating." >&2
+                exit 1
+            fi
+        fi
+        backup=""
+        staging="$(mktemp -d "$HOME/Applications/.QueueCanary.XXXXXX")"
+        ditto "$app" "$staging/QueueCanary.app"
+        codesign --verify --deep --strict "$staging/QueueCanary.app"
+        if [[ -d "$destination" ]]; then
+            backup="$(mktemp -d "$PWD/artifacts/previous.XXXXXX")"
+            mv "$destination" "$backup/QueueCanary.app"
+            echo "Previous build saved in $backup"
+        fi
+        if ! mv "$staging/QueueCanary.app" "$destination"; then
+            if [[ -n "${backup:-}" ]]; then mv "$backup/QueueCanary.app" "$destination"; fi
+            exit 1
+        fi
+        rmdir "$staging"
+        echo "Installed $destination"
+        ;;
+    live) open "$app" --args --live ;;
     live-smoke)
         log=artifacts/live-smoke.log
         SMOKE_TIMEOUT_SECONDS=285 bash "$oahu/tests/macos/run-smoke.sh" "$app" 'PASS QueueCanary live' --live --live-smoke | tee "$log"
@@ -53,7 +83,7 @@ case "$command" in
             grep -q "^Swift live $surface " "$log" || { echo "Missing live $surface" >&2; exit 1; }
         done
         ;;
-    run) open "$app" ;;
+    run) open "$app" --args --demo ;;
     smoke)
         log=artifacts/host-smoke.log
         SMOKE_TIMEOUT_SECONDS=60 bash "$oahu/tests/macos/run-smoke.sh" "$app" 'PASS QueueCanary host' --smoke | tee "$log"

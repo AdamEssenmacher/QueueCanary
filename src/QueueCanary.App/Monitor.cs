@@ -13,6 +13,7 @@ public interface IMonitor
     IOahuKeyedList<JobRow> Jobs { get; }
     IOahuKeyedList<ProjectRow> Projects { get; }
     IOahuState<Connection> Connection { get; }
+    IOahuState<SessionHealth> Health { get; }
     IOahuState<Coverage> Coverage { get; }
     IOahuState<HistoryReport> Report { get; }
     void SelectHistory(HistoryFilter filter);
@@ -78,7 +79,7 @@ public sealed partial class MonitorSession
 
     private Snapshot Frame(int tick, int second, bool playing)
     {
-        var rows = Replay.At(second).OrderBy(j => j.Status).ThenBy(j => j.Since).ToArray();
+        var rows = Replay.At(second, stress).OrderBy(j => j.Status).ThenBy(j => j.Since).ToArray();
         var usage = Usage.ForOwner(rows, Replay.Owner);
         int stale = Replay.StaleSeconds(second);
         jobs.Reconcile(rows.Select(j => ToRow(j)));
@@ -100,6 +101,7 @@ public sealed class MonitorViewModel(MonitorSession session, IOahuState<Snapshot
     public IOahuKeyedList<JobRow> Jobs => session.Jobs;
     public IOahuKeyedList<ProjectRow> Projects => session.Projects;
     public IOahuState<Connection> Connection => session.Connection;
+    public IOahuState<SessionHealth> Health => session.Health;
     public IOahuState<Coverage> Coverage => session.Coverage;
     public IOahuState<HistoryReport> Report => session.Report;
     public void SelectHistory(HistoryFilter filter) => session.SelectHistory(filter);
@@ -109,7 +111,7 @@ public sealed class MonitorViewModel(MonitorSession session, IOahuState<Snapshot
     public void ScanOwners() => session.ScanOwners();
     public void SetLive(bool live) => session.SetLive(live);
     public void ToggleProject(string id) => session.ToggleProject(id);
-    public void Refresh() => session.Refresh();
+    public void Refresh() => session.Refresh(true);
     public void Advance() => session.Advance();
     public void TogglePlayback() => session.TogglePlayback();
     public void Restart() => session.Restart();

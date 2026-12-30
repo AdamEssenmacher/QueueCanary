@@ -20,6 +20,8 @@ internal static class ActionsFixtures
         var first = await Read(ProjectSample.Empty(Replay.Oahu));
         Assert(first.Fresh && first.Jobs.Length == 101, "Read both job pages");
         Assert(first.Waiting.Single().Run.Id == 42, "Run without jobs is separate");
+        foreach (var state in new[] { JobStatus.Waiting, JobStatus.Pending, JobStatus.Requested, JobStatus.Other })
+            Assert(first.Jobs.Count(j => j.Status == state) == 1, $"Separate {state} from queued");
         var queued = first.Jobs.Single(j => j.Status == JobStatus.Queued);
         Assert(queued.Attempt == 4 && queued.Url.EndsWith("/actions/runs/70000000000/job/80000000101"), "64-bit link");
         Assert(queued.Since == time.Second, "Use observation time, not the queued started_at");
@@ -40,6 +42,45 @@ internal static class ActionsFixtures
         api.WrongAccount = true;
         var mismatch = await Read(done);
         Assert(!mismatch.Fresh && mismatch.Error.Contains(Replay.Owner), "Detect gh account change");
+        api = new FixtureApi();
+        string[] saved = [];
+        var session = new MonitorSession(watchlist: [Replay.Oahu.Id, Replay.Google.Id],
+            saveWatchlist: ids => saved = ids, source: api);
+        async Task Settled()
+        {
+            for (int i = 0; i < 200 && (session.Connection.Current.Refreshing || session.Coverage.Current.Scanning); i++)
+                await Task.Delay(10);
+            Assert(!session.Connection.Current.Refreshing && !session.Coverage.Current.Scanning, "Settled");
+        }
+        session.SetLive(true);
+        await Settled();
+        Assert(session.Projects.Items.Count(p => p.Watched) == 2, "Watchlist restored");
+        session.ToggleProject(Replay.Google.Id);
+        await Settled();
+        Assert(saved.SequenceEqual([Replay.Oahu.Id]), "Watchlist saved");
+        session.ToggleProject(Replay.Oahu.Id);
+        Assert(session.Projects.Items.Count(p => p.Watched) == 1, "Keep last repository");
+        var h = session.Health.Current;
+        var tick = session.Sample.Current.Tick;
+        session.Pulse(false);
+        Assert(session.Sample.Current.Tick == tick, "No clock updates while hidden");
+        session.Suspend();
+        session.Refresh(true);
+        Assert(!session.Connection.Current.Refreshing, "Sleep halts requests");
+        api.Truncate = true;
+        session.Resume();
+        await Settled();
+        Assert(session.Connection.Current.Issue != "" && session.Jobs.Items.Count == 101, "Retain stale jobs on failed wake");
+        api.Truncate = false;
+        session.Refresh(true);
+        await Settled();
+        Assert(session.Connection.Current.Issue == "" && session.Health.Current.Gaps > h.Gaps, "Retry after wake");
+        api.Finished = true;
+        session.Refresh(true);
+        await Settled();
+        Assert(session.Health.Current.SkippedStarts == 1 && session.Health.Current.Requests > h.Requests, "Track skipped starts");
+        session.Stop();
+        Console.WriteLine("PASS watchlist persistence, hidden clock, sleep, retry, gaps and session counters");
         Console.WriteLine("PASS Actions pagination, classification, attempt links, workflow waits, failed pages and final reconciliation");
     }
 
@@ -58,6 +99,9 @@ internal static class ActionsFixtures
             static Task<JsonElement> Json(object o) => Task.FromResult(JsonSerializer.SerializeToElement(o));
             object Run(long id) => new { id, run_number = 99, run_attempt = 4, name = "CI", head_branch = "main",
                 status = Finished ? "completed" : "queued" };
+            if (path == "rate_limit")
+                return Json(new { resources = new { core = new { remaining = 4000, limit = 5000, reset = 0 } } });
+            if (path.StartsWith("user/repos")) return Json(Array.Empty<int>());
             if (path == "user") return Json(new { login = WrongAccount ? "another" : Replay.Owner });
             if (path.Contains("/jobs?"))
             {
@@ -67,7 +111,11 @@ internal static class ActionsFixtures
                 var jobs = Enumerable.Range(second ? 101 : 1, second ? 1 : 100).Select(i => new
                 {
                     id = 80_000_000_000L + i, name = $"Job {i}",
-                    status = Finished || i is > 3 and < 101 ? "completed" : i == 101 ? "queued" : "in_progress",
+                    status = Finished ? "completed" : i switch
+                    {
+                        <= 3 => "in_progress", 4 => "waiting", 5 => "pending", 6 => "requested",
+                        7 => "future_status", 101 => "queued", _ => "completed"
+                    },
                     labels = i == 1 ? new[] { "self-hosted", "macOS", "xcode-27" } :
                         i == 2 ? ["macos-large"] : ["xcode-27"],
                     started_at = "2026-01-01T00:00:00Z", completed_at = "2026-01-01T00:01:00Z"

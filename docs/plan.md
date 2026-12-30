@@ -92,6 +92,8 @@ First local build uses an existing signed-in GitHub CLI session as an opt-in cre
 
 ## 6. Implementation order and acceptance tests
 
+The six changes below correspond to milestones 0–5. The [daily-use build](daily-use.md) runs as a regular Mac application with a dashboard, Dock icon and menu bar status item.
+
 | Change | Deliverable | Ready when |
 |---|---|---|
 | 1 · Prove the host | Pin OAHU, run its smoke check, then build a separate arm64 macOS app with one generated Swift model, status item and live counter. | A C# change redraws the visible view. A native action calls back into C#. Reopen the popover 50 times and verify subscriptions return to baseline. Close the dashboard and reopen it without starting another session. |

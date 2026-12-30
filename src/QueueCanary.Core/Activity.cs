@@ -1,6 +1,6 @@
 namespace QueueCanary.Core;
 
-public enum JobStatus { Queued, Running, Waiting, Completed }
+public enum JobStatus { Queued, Running, Waiting, Pending, Requested, Other, Completed }
 public enum Runner { Mac, Linux, Windows, SelfHosted, SelfHostedMac, Unknown }
 
 public sealed record Repository(string Id, string Owner, string Name, bool Watched = true);
