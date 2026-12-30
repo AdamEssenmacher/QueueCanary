@@ -37,6 +37,25 @@ public sealed partial class AppDelegate
         Check(((CountedState)samples).Active == count + 1, $"expected {count + 1} subscriptions");
     }
 
+    private static bool InventoryReady(Coverage coverage, int watched)
+    {
+        var owner = coverage.Personal;
+        return !coverage.Scanning && owner.Issue.Length == 0 && owner.Total > 0 && owner.Checked >= watched;
+    }
+
+    private static void CheckInventory(Coverage fixture)
+    {
+        var owner = fixture.Personal with { Checked = 4, Total = 4, Issue = "" };
+        bool Ready(OwnerStats personal, bool scanning = false) =>
+            InventoryReady(fixture with { Personal = personal, Scanning = scanning }, 4);
+
+        Check(Ready(owner), "All four repositories watched");
+        Check(Ready(owner with { Total = 5 }), "Inventory succeeded with partial background coverage");
+        Check(!Ready(owner with { Issue = "Discovery unavailable" }), "Watches alone cannot prove discovery succeeded");
+        Check(!Ready(owner, scanning: true), "Inventory still scanning");
+        Check(!Ready(owner with { Checked = 3 }), "Missing watched coverage");
+    }
+
     private async Task ExerciseLive()
     {
         try
@@ -52,12 +71,13 @@ public sealed partial class AppDelegate
             Check(session.Sample.Current.HostedLimit == 20, "macOS override preserves hosted limit");
             Console.WriteLine("PASS native settings and status item");
             for (int i = 0; i < 1450 && session.Coverage.Current.Scanning; i++) await Task.Delay(100);
-            var owner = session.Coverage.Current.Personal;
+            var coverage = session.Coverage.Current;
+            var owner = coverage.Personal;
             Console.WriteLine($"Owner coverage {owner.Checked}/{owner.Total}, {owner.Issue}");
             foreach (var issue in session.Projects.Items.Where(p => p.Error != "").GroupBy(p => p.Error))
                 Console.WriteLine($"Incomplete coverage: {issue.Count()} {issue.Key}");
-            Check(!session.Coverage.Current.Scanning && owner.Total > 0 && owner.Checked >= watched.Count(p => p.Owner == owner.Owner), "Owner discovery");
-            var contributor = session.Coverage.Current.Contributor;
+            Check(InventoryReady(coverage, watched.Count(p => p.Owner == owner.Owner)), "Owner discovery " + owner.Issue);
+            var contributor = coverage.Contributor;
             Check(contributor.Total == watched.Count(p => p.Owner == contributor.Owner), "Contributor remains partial");
             Check(session.Projects.Items.Select(p => p.Key).Distinct().Count() == session.Projects.Items.Count, "Unique project keys");
             await Task.Delay(700);
@@ -127,6 +147,7 @@ public sealed partial class AppDelegate
         {
             await Task.Delay(250);
             CheckScreens(0);
+            CheckInventory(session.Coverage.Current);
             var app = AppKit.NSApplication.SharedApplication;
             Check(app.ActivationPolicy == AppKit.NSApplicationActivationPolicy.Regular &&
                 app.MainMenu?.Count >= 5, "Foreground app with menu bar");

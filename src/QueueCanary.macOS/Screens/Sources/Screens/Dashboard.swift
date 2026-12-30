@@ -7,6 +7,7 @@ private struct ActivityScope: Equatable {
     static func status(_ name: String) -> String { prefix + name }
 
     private var watched: [String: String] = [:]
+    private var background: [String: String] = [:]
     private(set) var otherKeys: Set<String> = []
 
     init(_ projects: some Sequence<ProjectRow>, owner: String) {
@@ -14,8 +15,9 @@ private struct ActivityScope: Equatable {
             if project.watched {
                 // Discovery uses owner/repository. Watched jobs use the profile's key and casing.
                 watched["\(project.owner)/\(project.key)".lowercased()] = project.key
-            } else if !project.preset && project.owner == owner {
-                otherKeys.insert(project.key)
+            } else if !project.preset {
+                background[project.key.lowercased()] = project.key
+                if project.owner == owner { otherKeys.insert(project.key) }
             }
         }
     }
@@ -24,7 +26,10 @@ private struct ActivityScope: Equatable {
     func resolve(_ scope: String) -> String {
         if scope == "@other" { return otherKeys.isEmpty ? "" : scope }
         if scope.isEmpty || scope.hasPrefix("@") { return scope }
-        if scope.contains("/") { return watched[scope.lowercased()] ?? scope }
+        if scope.contains("/") {
+            let key = scope.lowercased()
+            return watched[key] ?? background[key] ?? ""
+        }
         return watched.values.contains(scope) ? scope : ""
     }
 
@@ -501,7 +506,7 @@ private extension ActivityScope {
            watched.includes(promoted, repository: "b", status: "Running"),
            !watched.includes(promoted, repository: "a", status: "Running"),
            watched.resolve("fixture-owner/B") == "b",
-           watched.resolve("other/b") == "other/b",
+           watched.resolve("other/b") == "",
            ActivityScope([b], owner: owner).resolve("b") == "b",
            ActivityScope([a], owner: owner).resolve("b") == "",
            watched.resolve(running) == running {
@@ -511,6 +516,21 @@ private extension ActivityScope {
         var disabled = b
         disabled.watched = false
         let before = ActivityScope([a, disabled, project("fixture-owner/b", false)], owner: owner)
+        let renamed = ActivityScope([a, disabled, project("fixture-owner/B", false)], owner: owner)
+        let mixed = ActivityScope([a, b, project("other/b", false, for: "other")], owner: owner)
+        let updated = ActivityScope([a, b, project("Other/B", false, for: "Other")], owner: owner)
+        let personal = renamed.resolve(before.resolve("fixture-owner/b"))
+        let contributor = updated.resolve(mixed.resolve("other/b"))
+        let missing = watched.resolve(contributor)
+        if personal == "fixture-owner/B",
+           renamed.includes(personal, repository: "fixture-owner/B", status: "Running"),
+           mixed != updated, contributor == "Other/B",
+           updated.includes(contributor, repository: "Other/B", status: "Running"),
+           !updated.includes(contributor, repository: "b", status: "Running"),
+           missing == "", watched.includes(missing, repository: "a", status: "Running") {
+            print("PASS background selection")
+        }
+
         let selected = before.resolve("@other")
         let next = watched.resolve(selected)
         let remaining = ActivityScope([a, b, project("fixture-owner/c", false)], owner: owner)
