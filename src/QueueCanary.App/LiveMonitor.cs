@@ -134,7 +134,6 @@ public sealed partial class MonitorSession
         StartHistorySegment();
         ResetCoverage();
         RebuildWatchlist(profile);
-        if (!enabled.Contains(id) && destination.Current.Repository == id) Navigate("");
         Publish(false);
         if (Now >= polling.WatchedUntil) Refresh(true);
     }
@@ -177,10 +176,10 @@ public sealed partial class MonitorSession
             }
             var prior = samples;
             var result = await Task.Run(() => feed.ReadWatchedAsync(prior, token), token);
-            token.ThrowIfCancellationRequested();
-            if (result.Any(s => s.Error == "Rate limited")) polling.PauseWatched();
-            // gh can switch identities while the individual CLI requests are in flight.
+            // A discarded batch must not charge its cooldown to the previous account.
+            // A rate limit on the identity check itself is handled by HandleFailure.
             await VerifyIdentity(account, token);
+            if (result.Any(s => s.Error == "Rate limited")) polling.PauseWatched();
             MeasureRefresh(prior, result);
             samples = result;
             Publish(true);

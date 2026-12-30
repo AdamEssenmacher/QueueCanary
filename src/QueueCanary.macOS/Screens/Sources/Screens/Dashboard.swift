@@ -6,6 +6,11 @@ private enum ActivityScope {
     static let prefix = "@status/"
     static func status(_ name: String) -> String { prefix + name }
 
+    static func afterWatchlistChange(_ scope: String?, from old: [String], to new: [String]) -> String? {
+        guard let scope, old.contains(scope), !new.contains(scope) else { return scope }
+        return ""
+    }
+
     static func includes(_ scope: String?, repository: String, status name: String) -> Bool {
         scope == nil || scope == "" || scope == repository || scope == status(name)
     }
@@ -27,7 +32,8 @@ struct Dashboard: View {
     init(model: Monitor) {
         self.model = model
         let target = model.destination.repository
-        let repository = ["@find", "@diagnostics", "@settings"].contains(target) ? "" : target
+        let removed = model.connection.live && model.projects.contains { $0.key == target && $0.preset && !$0.watched }
+        let repository = removed || ["@find", "@diagnostics", "@settings"].contains(target) ? "" : target
         let startHistory = model.connection.live && ProcessInfo.processInfo.arguments.contains("--history")
         _scope = State(initialValue: startHistory && repository.isEmpty ? "@history" : repository)
         _contributor = State(initialValue: model.connection.live && model.projects.contains {
@@ -103,6 +109,15 @@ struct Dashboard: View {
             } else { contributor = false }
         }
         .onChange(of: live) { _, _ in contributor = false }
+        .onChange(of: model.watchlist.map(\.key)) { previous, current in
+            // A popover destination is a navigation event. The sidebar owns the current selection.
+            let next = ActivityScope.afterWatchlistChange(scope, from: previous, to: current)
+            guard live, next != scope else { return }
+            scope = next
+            query = ""
+            selection = nil
+            runner = "All runners"
+        }
         .onChange(of: model.destination) { _, target in
             switch target.repository {
             case "@find":
@@ -131,6 +146,12 @@ struct Dashboard: View {
                    ActivityScope.includes(running, repository: "Example", status: "Running"),
                    !ActivityScope.includes(running, repository: "Running", status: "Queued") {
                     print("PASS distinct status routes")
+                }
+                let watched = ["A", "B"]
+                if ActivityScope.afterWatchlistChange("B", from: watched, to: ["B"]) == "B",
+                   ActivityScope.afterWatchlistChange("B", from: watched, to: ["A"]) == "",
+                   ActivityScope.afterWatchlistChange(running, from: watched, to: ["B"]) == running {
+                    print("PASS watchlist selection")
                 }
                 print("PASS project route")
                 fflush(stdout)

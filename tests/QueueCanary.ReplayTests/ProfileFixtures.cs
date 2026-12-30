@@ -108,6 +108,7 @@ internal static class ProfileFixtures
         Check(api.Calls == calls && session.Projects.Items.Count(p => p.Watched) == 4 &&
             session.Jobs.Items.All(j => j.Url == ""), "Return to the offline demo");
         await session.PendingHistory;
+        await BatchSwitch();
         await BudgetSwitch();
         await ActivationBackoff();
         await DiscoveryFailures();
@@ -125,6 +126,34 @@ internal static class ProfileFixtures
             if (!session.Connection.Current.Refreshing && !session.Coverage.Current.Scanning) return;
         }
         throw new TimeoutException("Profile did not settle");
+    }
+
+    private static async Task BatchSwitch()
+    {
+        foreach (var path in new[] { "oahu", "background" })
+        {
+            var api = new Api { SwitchOnLimitedProject = path };
+            var session = new MonitorSession(source: api);
+            session.SetLive(true);
+            await Settled(session);
+            if (path == "oahu")
+            {
+                Check(session.Connection.Current.Issue.Contains("account changed"), "Reject the switched watched batch");
+                session.Refresh(true);
+                await Settled(session);
+            }
+            Check(session.Sample.Current.Owner == Other.Login && session.Connection.Current.Updated > 0,
+                $"Second account connected after switching during {path}");
+            int before = api.Inventories;
+            api.Account = Original;
+            session.Refresh(true);
+            await Settled(session);
+            Check(session.Sample.Current.Owner == Original.Login && session.Connection.Current.Issue == "" &&
+                session.Connection.Current.Updated > 0 && session.Health.Current.RateLimitedUntil == 0 &&
+                session.Coverage.Current.BlockedUntil == 0 && api.Inventories > before,
+                $"Discard the switched {path} batch’s cooldown before returning to the original account");
+        }
+        Console.WriteLine("PASS discarded watched and discovery batches cannot charge the previous account");
     }
 
     private static async Task BudgetSwitch()
@@ -255,11 +284,14 @@ internal static class ProfileFixtures
         var until = session.Health.Current.RateLimitedUntil;
         Check(until > DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 270, "Watched pause starts");
         int calls = api.Calls;
+        session.Navigate("Plugin.Firebase");
+        var lastRoute = session.Destination.Current;
         session.ToggleProject("Plugin.Firebase");
         await Settled(session);
         Check(session.Sample.Current.Owner == Original.Login && session.Projects.Items.Count(p => p.Watched) == 3 &&
             session.Projects.Items.Any(p => p.Observed > 0) && session.Connection.Current.Issue.Contains("Rate limited") &&
             api.Calls == calls, "Edit a limited watchlist in place without reading GitHub");
+        Check(session.Destination.Current == lastRoute, "Edits must not replay a stale popover route over the sidebar");
         session.Refresh();
         Check(api.Calls == calls, "Automatic refresh obeys the watched pause");
         session.Refresh(true);
@@ -379,7 +411,7 @@ internal static class ProfileFixtures
         public int Calls, Inventories, ContributorInventories, SwitchAtBudget;
         private int budgetChecks;
         public bool LimitBatch, LimitUserAfterBatch, LimitOahu, TimeoutAfterInventory;
-        public string? SignOutAt, IdentityFailure;
+        public string? SignOutAt, IdentityFailure, SwitchOnLimitedProject;
         private bool limited;
 
         public Task<JsonElement> GetAsync(string path, CancellationToken token)
@@ -391,6 +423,12 @@ internal static class ProfileFixtures
             {
                 IdentityFailure = null;
                 throw new FeedException(issue);
+            }
+            if (SwitchOnLimitedProject is string project && path.Contains($"/{project}/actions/"))
+            {
+                SwitchOnLimitedProject = null;
+                Account = Other;
+                throw new FeedException("Rate limited");
             }
             if (LimitOahu && path.Contains("/oahu/actions/")) throw new FeedException("Rate limited");
             if (SignedOut || (SignOutAt != null && path.StartsWith(SignOutAt)))
@@ -408,6 +446,8 @@ internal static class ProfileFixtures
             if (path.StartsWith("user/repos"))
             {
                 Inventories++;
+                if (SwitchOnLimitedProject == "background" && Account == Original)
+                    return Json(new[] { new { name = "background", owner = new { login = Original.Login } } });
                 if (SwitchAtBudget != 0 && Account == Original)
                     return Json(Enumerable.Range(1, 9).Select(i =>
                         new { name = $"background-{i}", owner = new { login = Original.Login } }));
