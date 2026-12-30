@@ -455,6 +455,12 @@ internal static class ProfileFixtures
             session.Health.Current.RateLimitedUntil == 0 && session.Coverage.Current.BlockedUntil == 0,
             "An unknown login keeps its retry time without charging watched or discovery reads");
         api.Account = Original;
+        calls = api.Calls;
+        session.ToggleProject("Plugin.Firebase");
+        await Settled(session);
+        Check(api.Calls == calls && session.Connection.Current.NextRetry == retry &&
+            session.Projects.Items.Count(p => p.Watched) == 3,
+            $"Watchlist edits must respect the login pause, made {api.Calls - calls} calls");
         session.Refresh(true);
         await Settled(session);
         int inventories = api.Inventories;
@@ -493,6 +499,13 @@ internal static class ProfileFixtures
 
             api.Account = Original;
             calls = api.Calls;
+            session.Suspend();
+            session.Resume();
+            await Settled(session);
+            Check(api.Calls == calls && session.Connection.Current.NextRetry == retry &&
+                session.Connection.Current is { Issue: "Rate limited", Refreshing: false, PersonalAvailable: false } &&
+                session.Projects.Items.Any(p => p.Watched && p.Stale),
+                $"Wake must retain the login pause and stale rows, made {api.Calls - calls} calls");
             session.Refresh(true);
             await Settled(session);
             int reads = api.Calls - calls;
@@ -505,7 +518,7 @@ internal static class ProfileFixtures
             Check(session.Sample.Current.Owner == Original.Login && session.Health.Current.RateLimitedUntil == until,
                 "An unverified login cannot change the previous account’s cooldown");
         }
-        Console.WriteLine("PASS login rate limits delay automatic retries without charging the previous account");
+        Console.WriteLine("PASS login pauses survive wake and manual refresh respects the verified account budget");
     }
 
     private static async Task WatchedCooldown()

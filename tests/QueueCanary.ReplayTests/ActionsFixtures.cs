@@ -84,6 +84,9 @@ internal static class ActionsFixtures
         api.TimeoutUser = false;
         session.ToggleProject(Replay.Google.Id);
         await Settled();
+        session.Refresh(true);
+        await Settled();
+        Assert(session.Connection.Current is { Issue: "", NextRetry: 0 }, "Recover before testing a normal wake");
         var h = session.Health.Current;
         var tick = session.Sample.Current.Tick;
         session.Pulse(false);
@@ -94,7 +97,8 @@ internal static class ActionsFixtures
         api.Truncate = true;
         session.Resume();
         await Settled();
-        Assert(session.Connection.Current.Issue != "" && session.Jobs.Items.Count == 101, "Retain stale jobs on failed wake");
+        Assert(session.Health.Current.Requests > h.Requests && session.Connection.Current.Issue != "" &&
+            session.Jobs.Items.Count == 101, "Wake without a pause refreshes and retains stale jobs on failure");
         api.Truncate = false;
         session.Refresh(true);
         await Settled();

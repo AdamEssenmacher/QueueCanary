@@ -165,7 +165,7 @@ public sealed partial class MonitorSession
         ResetCoverage();
         RebuildWatchlist(profile);
         Publish(false);
-        if (Now >= polling.WatchedUntil) Refresh(true);
+        Refresh();
     }
 
     private void RebuildWatchlist(MonitoringProfile current)
@@ -175,10 +175,11 @@ public sealed partial class MonitorSession
             .Select(p => previous.TryGetValue(p, out var sample) ? sample : ProjectSample.Empty(p)).ToArray();
     }
 
+    private bool AutomaticRefreshPaused => Now < Math.Max(polling.WatchedUntil, connection.Current.NextRetry);
+
     public void Refresh(bool manual = false)
     {
-        if (suspended || !connection.Current.Live || request != null ||
-            (!manual && Now < Math.Max(polling.WatchedUntil, connection.Current.NextRetry))) return;
+        if (suspended || !connection.Current.Live || request != null || (!manual && AutomaticRefreshPaused)) return;
         request = new CancellationTokenSource();
         connection.Set(connection.Current with { Refreshing = true });
         _ = Fetch(request);

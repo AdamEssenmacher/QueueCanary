@@ -77,9 +77,10 @@ public sealed partial class MonitorSession
         if (!connection.Current.Live) return;
         // Keep the last view and its selection, but never bridge the sleep interval.
         nextScan = 0;
-        MarkStale("Reconnecting");
-        connection.Set(connection.Current with { Issue = "Reconnecting", Refreshing = false, NextRetry = polling.WatchedUntil });
+        string issue = AutomaticRefreshPaused ? connection.Current.Issue : "Reconnecting";
+        MarkStale(issue);
+        connection.Set(connection.Current with { Issue = issue, Refreshing = false });
         Publish(false);
-        Refresh(true);
+        Refresh();
     }
 }
