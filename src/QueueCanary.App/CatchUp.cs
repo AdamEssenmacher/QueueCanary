@@ -11,6 +11,8 @@ public sealed partial class MonitorSession
     private readonly Dictionary<string, int> caughtUp = [];
     // The earliest time to list a repository again, whether or not the last try worked.
     private readonly Dictionary<string, int> catchUpAfter = [];
+    // Repositories the current pass has not finished listing.
+    private string[] listing = [];
     // When to ask for a failed attempt's jobs again. Never, once GitHub has answered: some have none.
     private readonly Dictionary<(long, int), int> askJobsAt = [];
     // When each watched repository started counting. Earlier failures are old news.
@@ -27,6 +29,9 @@ public sealed partial class MonitorSession
     {
         catching?.Cancel();
         catching = null;
+        // Stopping is not a failure, so list these again at the next chance.
+        foreach (string key in listing) catchUpAfter.Remove(key);
+        listing = [];
     }
 
     private void CatchUp()
@@ -52,7 +57,8 @@ public sealed partial class MonitorSession
     private async Task CatchUp(CancellationTokenSource operation, GitHubAccount account, Repository[] due)
     {
         var token = operation.Token;
-        foreach (var project in due) catchUpAfter[BaselineKey(project)] = Now + CatchUpSoonSeconds;
+        listing = due.Select(BaselineKey).ToArray();
+        foreach (string key in listing) catchUpAfter[key] = Now + CatchUpSoonSeconds;
         try
         {
             await CheckBudget(account, token);
@@ -61,6 +67,7 @@ public sealed partial class MonitorSession
                 int from = Now - HistoryAnalysis.Retention;
                 var lists = await ReadVerified(account, () => ReadEach(due, p => feed.FinishedSinceAsync(p, from, token), token),
                     polling.PauseDiscovery, token);
+                listing = [];
                 foreach (var (project, runs) in due.Zip(lists))
                 {
                     if (runs == null) continue;
@@ -87,7 +94,7 @@ public sealed partial class MonitorSession
         catch (Exception error) when (error is FeedException or AccountReadException or AccountChangedException) { }
         finally
         {
-            if (catching == operation) catching = null;
+            if (catching == operation) (catching, listing) = (null, []);
             operation.Dispose();
         }
     }
@@ -119,7 +126,7 @@ public sealed partial class MonitorSession
 
     private HistoryBatch Finished(HistoryBatch batch) => batch with {
         Finished = TakeUnsaved(), Deleted = deleted.ToArray(),
-        Baselines = recalled ? baselines.Select(b => new Baseline(b.Key, b.Value)).ToArray() : null
+        Baselines = recalled ? SavedBaselines() : null
     };
 
     private void SetBaselines()
@@ -128,6 +135,26 @@ public sealed partial class MonitorSession
         foreach (var key in baselines.Keys.Where(k => !watched.Contains(k)).ToArray()) baselines.Remove(key);
         foreach (var source in samples.Where(s => s.Fresh)) baselines.TryAdd(BaselineKey(source.Project), Now);
     }
+
+    // Save these when they change. Quitting before the next refresh must not lose them.
+    private async void SaveBaselines()
+    {
+        if (storage is not { } store) return;
+        // Loading saves them once it knows the earlier ones.
+        if (!recalled) { Recall(); return; }
+        string key = HistoryKey;
+        var current = SavedBaselines();
+        var next = storageWork.ContinueWith(_ =>
+        {
+            RetryClear(store, key);
+            store.Save(current);
+        }, TaskScheduler.Default);
+        storageWork = next;
+        // The next write includes them if the disk is unavailable.
+        try { await next; } catch (Exception) { }
+    }
+
+    private Baseline[] SavedBaselines() => baselines.Select(b => new Baseline(b.Key, b.Value)).ToArray();
 
     /// A failure that finished after its repository started counting, which the user has not seen.
     /// A rerun that fails again counts again.

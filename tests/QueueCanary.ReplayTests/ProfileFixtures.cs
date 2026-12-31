@@ -704,6 +704,7 @@ internal static partial class ProfileFixtures
         }
         public SavedActivity Load(int now) => SavedActivity.Empty;
         public void Mark(Alert alert) { }
+        public void Save(Baseline[] baselines) { }
         public void Clear(int at)
         {
             Clears++;

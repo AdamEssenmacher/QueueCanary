@@ -442,6 +442,7 @@ internal static partial class ProfileFixtures
             return FailLoads-- > 0 ? throw new IOException("busy") : inner.Load(now);
         }
         public void Mark(Alert alert) => inner.Mark(alert);
+        public void Save(Baseline[] baselines) => inner.Save(baselines);
     }
 
     private sealed record ApiRun(long Id, string Branch, string? Conclusion, int Attempt = 1, int Pull = 0, int Updated = 0,

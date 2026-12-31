@@ -61,10 +61,11 @@ public sealed partial class MonitorSession
         StartHistorySegment();
         clearedAt = Now;
         ForgetAll();
-        foreach (var key in baselines.Keys.ToArray()) baselines[key] = clearedAt;
+        foreach (var source in samples) baselines[BaselineKey(source.Project)] = clearedAt;
         // Nothing older remains to load. Runs that finished before now stay out of the new history.
         recalled = true;
         UpdateHistory(clear: true);
+        SaveBaselines();
         Publish(false);
     }
 

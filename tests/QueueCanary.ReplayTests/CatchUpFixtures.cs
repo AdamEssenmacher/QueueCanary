@@ -237,6 +237,36 @@ internal static partial class ProfileFixtures
         session = await Open();
         Check(!session.IsUnseenFailure(40), "A restart remembers where each repository starts");
 
+        // Quitting straight after adding it back keeps the new starting time.
+        session.ToggleProject("oahu");
+        clock.Advance(600);
+        api.Runs = [.. api.Runs, new(48, "quit", "failure", Updated: clock.Seconds - 60)];
+        api.Hidden.Add(48);
+        session.ToggleProject("oahu");
+        session.Stop();
+        await session.PendingHistory;
+        clock.Advance(60);
+        session = await Open();
+        Check(Row(session, "quit") is { Status: "Failed" } && !session.IsUnseenFailure(48), "Quitting keeps a new starting time");
+
+        // Another edit interrupts the list of a repository that was just added.
+        session.ToggleProject("oahu");
+        await QuietSession(session);
+        api.Runs = [.. api.Runs, new(49, "interrupted", "failure", Updated: clock.Seconds - 60)];
+        api.Hidden.Add(49);
+        held = new();
+        asked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.Hold = p => p.Contains("/oahu/") && p.Contains("created=") && asked.TrySetResult() ? held.Task : null;
+        session.ToggleProject("oahu");
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        session.ToggleProject("AdamE.Firestore.Peerless");
+        held.SetResult();
+        await QuietSession(session);
+        api.Hold = null;
+        Check(Row(session, "interrupted") is { Status: "Failed" }, "An interrupted list starts again at once");
+        session.ToggleProject("AdamE.Firestore.Peerless");
+        await QuietSession(session);
+
         // Trouble loses nothing and is retried in ten minutes.
         clock.Advance(3601);
         api.Runs = [.. api.Runs, new(41, "trouble", "failure", Updated: clock.Seconds - 60)];
@@ -293,6 +323,12 @@ internal static partial class ProfileFixtures
         await Refresh(session);
         Check(store.Read(Original.Login, true, 0, clock.Seconds).Waits.Length == waits + 1, "Record a wait before clearing");
         session.ClearHistory();
+        session.Stop();
+        await session.PendingHistory;
+        int cleared = clock.Seconds;
+        Check(store.Load(cleared).Baselines is { Length: 2 } kept && kept.All(b => b.At == cleared), "Quitting keeps the time of clearing");
+        session = await Open();
+        session.ClearHistory();
         await QuietSession(session);
         clock.Advance(60);
         api.Runs = [.. api.Runs, new(43, "after", "failure", Updated: clock.Seconds)];
@@ -307,6 +343,37 @@ internal static partial class ProfileFixtures
         Check(store.Load(clock.Seconds).Baselines.Length > 0, "Save where each repository starts");
         store.Clear(clock.Seconds);
         Check(store.Load(clock.Seconds).Baselines.Length == 0, "Clearing leaves no repository names");
+        // When saved history loads after the first refresh, starting times are saved without waiting for another.
+        api.Runs = [];
+        store.FailAppends = true;
+        session = new MonitorSession(settings, _ => store, source: api, timeProvider: clock);
+        using (store.LoadGate = new(false))
+        {
+            session.SetLive(true);
+            await Settled(session);
+            Check(session.Connection.Current.Updated > 0, "The refresh finishes first");
+            store.LoadGate.Set();
+            await QuietSession(session);
+        }
+        store.LoadGate = null;
+        session.Stop();
+        Check(store.Load(clock.Seconds).Baselines.Length == 2, "Save the first starting times at once");
+
+        // Clearing before anything has loaded still covers every watched repository.
+        store.FailAppends = false;
+        store.Clear(clock.Seconds);
+        session = new MonitorSession(settings, _ => store, source: api, timeProvider: clock);
+        using (store.LoadGate = new(false))
+        {
+            session.SetLive(true);
+            for (int i = 0; i < 500 && session.Projects.Items.Count == 0; i++) await Task.Delay(10);
+            session.ClearHistory();
+            session.Stop();
+            store.LoadGate.Set();
+            await session.PendingHistory;
+        }
+        store.LoadGate = null;
+        Check(store.Load(clock.Seconds).Baselines.Length == 2, "Clearing during a slow load saves every starting time");
         Console.WriteLine("PASS runs missed while closed, asleep, offline or in a burst, and which failures are news");
     });
 }

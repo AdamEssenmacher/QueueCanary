@@ -23,6 +23,8 @@ public interface IUsageStore
     void Clear(int at);
     SavedActivity Load(int now);
     void Mark(Alert alert);
+    /// Replaces every saved baseline.
+    void Save(Baseline[] baselines);
 }
 
 /// Local SQLite, partitioned by the authenticated profile and workflow owner.
@@ -92,9 +94,7 @@ public sealed partial class UsageStore(string path, string account) : IUsageStor
             Write("INSERT OR IGNORE INTO runner_waits VALUES ($account,$owner,$job,$project,$kind,$started,$seconds)",
                 ("owner", wait.Owner), ("job", wait.JobId), ("project", wait.Project), ("kind", wait.Kind),
                 ("started", wait.Started), ("seconds", wait.Seconds));
-        if (batch.Baselines != null) Write("DELETE FROM baselines WHERE account=$account");
-        foreach (var baseline in batch.Baselines ?? [])
-            Write("INSERT INTO baselines VALUES ($account,$repo,$at)", ("repo", baseline.Repository), ("at", baseline.At));
+        if (batch.Baselines != null) Save(db, tx, batch.Baselines);
 
         // The seven-day retention promise also covers profiles that stop polling.
         foreach (var run in batch.Finished) Save(Write, run);
@@ -108,6 +108,31 @@ public sealed partial class UsageStore(string path, string account) : IUsageStor
         Write(Expiry(db, tx, cutoff), ("cutoff", cutoff));
         tx.Commit();
         CompactIfDue(db);
+    }
+
+    public void Save(Baseline[] baselines)
+    {
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        Save(db, tx, baselines);
+        tx.Commit();
+    }
+
+    private void Save(SqliteConnection db, SqliteTransaction tx, Baseline[] baselines)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM baselines WHERE account=$account";
+        cmd.Parameters.AddWithValue("$account", account);
+        cmd.ExecuteNonQuery();
+        cmd.CommandText = "INSERT INTO baselines VALUES ($account,$repo,$at)";
+        var repo = cmd.Parameters.Add("$repo", SqliteType.Text);
+        var at = cmd.Parameters.Add("$at", SqliteType.Integer);
+        foreach (var baseline in baselines)
+        {
+            (repo.Value, at.Value) = (baseline.Repository, baseline.At);
+            cmd.ExecuteNonQuery();
+        }
     }
 
     public HistoryData Read(string owner, bool mac, int from, int to)

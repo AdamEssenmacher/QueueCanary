@@ -80,6 +80,7 @@ public sealed partial class MonitorSession
         Publish(false);
         // Save what arrived during the load now.
         if (unsaved.Count > 0) SaveFinished();
+        else if (!saved.Baselines.ToHashSet().SetEquals(SavedBaselines())) SaveBaselines();
         CatchUp();
     }
 
