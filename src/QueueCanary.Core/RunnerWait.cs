@@ -13,11 +13,10 @@ public sealed record RunnerWait(string Owner, long JobId, string Project, string
         _ => string.Join(", ", job.Labels.ToLowerInvariant().Split(',', StringSplitOptions.TrimEntries).Order(StringComparer.Ordinal))
     };
 
-    /// Null unless a runner really took the job after it queued. Rerunning failed jobs carries the
-    /// passed ones over with their old start time, which is before the new job was created.
+    /// Null unless a runner really took the job after it queued. How the job ended doesn't matter.
+    /// Rerunning failed jobs carries the passed ones over with their old start time, which is before the new job was created.
     public static RunnerWait? From(Job job) =>
         job.JobId > 0 && job.Labels.Length > 0 && job.Status is JobStatus.Running or JobStatus.Completed &&
-        job.Conclusion is not ("cancelled" or "skipped" or "action_required") &&
         job.StartedAt is int started && job.QueuedAt is int queued && started >= queued
             ? new(job.Project.Owner, job.JobId, job.Project.Name, KindOf(job), started, started - queued) : null;
 }

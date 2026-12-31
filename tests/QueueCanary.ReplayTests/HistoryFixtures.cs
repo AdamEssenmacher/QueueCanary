@@ -44,7 +44,7 @@ internal static class HistoryFixtures
                     jobs.Select(RunnerWait.From).OfType<RunnerWait>().ToArray()));
             // Jobs 3 to 6 never waited for a runner: cancelled, carried over by a rerun, held, still queued.
             Record(1020, "one", Started(1), Started(2) with { Status = JobStatus.Completed, Conclusion = "failure" },
-                Started(3) with { Status = JobStatus.Completed, Conclusion = "cancelled" }, Started(4, queued: 5000),
+                Started(3) with { Status = JobStatus.Completed, Conclusion = "cancelled", StartedAt = null }, Started(4, queued: 5000),
                 Started(5) with { QueuedAt = null }, Started(6) with { Status = JobStatus.Queued, StartedAt = null },
                 Started(7, Runner.Linux, "ubuntu-latest"), Started(8, Runner.SelfHostedMac, "xcode-27, self-hosted"),
                 Started(9, Runner.SelfHostedMac, "Self-Hosted, Xcode-27"), Started(10, Runner.SelfHosted, "self-hosted, gpu"),

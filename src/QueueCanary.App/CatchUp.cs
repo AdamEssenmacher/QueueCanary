@@ -38,19 +38,22 @@ public sealed partial class MonitorSession
 
     private void CatchUp()
     {
-        if (!recalled || catching != null || suspended || profile == null || Now < polling.DiscoveryUntil) return;
+        if (!recalled || catching != null || suspended || profile == null || CatchUpPaused) return;
         var due = samples.Where(s => s.Fresh && CatchUpDue(BaselineKey(s.Project))).Select(s => s.Project).ToArray();
         if (due.Length == 0 && MissedFailures().Length == 0) return;
         catching = new CancellationTokenSource();
         PendingCatchUp = CatchUp(catching, profile.Account, due);
     }
 
+    // It spends the same request budget as watched refreshes, so it waits for either pause.
+    private bool CatchUpPaused => Now < Math.Max(polling.WatchedUntil, polling.DiscoveryUntil);
+
     private bool CatchUpDue(string key) => Now >= catchUpAfter.GetValueOrDefault(key) &&
         (!caughtUp.TryGetValue(key, out int last) || resumedAt > last || Now - last >= CatchUpSeconds);
 
     private SavedRun[] MissedFailures()
     {
-        var watched = samples.Select(s => BaselineKey(s.Project)).ToHashSet();
+        var watched = samples.Where(s => s.Fresh).Select(s => BaselineKey(s.Project)).ToHashSet();
         return memory.Values.Where(m => m.Run.Failed && m.Jobs.Length == 0 && watched.Contains(BaselineKey(m.Project)) &&
                 askJobsAt.GetValueOrDefault((m.Run.Id, m.Run.Attempt)) <= Now)
             .OrderByDescending(m => m.Run.Finished).Take(MissedFailuresPerPass).ToArray();
@@ -79,7 +82,7 @@ public sealed partial class MonitorSession
                 SaveCaughtUp();
             }
             var failures = MissedFailures();
-            if (failures.Length == 0) return;
+            if (failures.Length == 0 || CatchUpPaused) return;
             var loaded = await ReadVerified(account, () => ReadEach(failures, f => feed.JobsAsync(f.Project, f.Run, token), token),
                 polling.PauseDiscovery, token);
             foreach (var (failure, jobs) in failures.Zip(loaded))
@@ -91,9 +94,17 @@ public sealed partial class MonitorSession
             }
             SaveCaughtUp();
         }
-        catch (OperationCanceledException) { }
-        // The next watched refresh reports sign-in, account and network trouble. Nothing read here was kept.
-        catch (Exception error) when (error is FeedException or AccountReadException or AccountChangedException) { }
+        catch (Exception) when (token.IsCancellationRequested) { }
+        // React to account trouble as the background scan does. Unverified results were not kept.
+        catch (AccountChangedException) { SetLive(true); }
+        catch (Exception error) when (error is AccountReadException or FeedException { SignInRequired: true })
+        {
+            // Unlike an interrupted list, this one still waits ten minutes.
+            listing = [];
+            HandleFailure(error);
+        }
+        // Not an outage. The list is tried again later.
+        catch (FeedException) { }
         finally
         {
             if (catching == operation) (catching, listing) = (null, []);

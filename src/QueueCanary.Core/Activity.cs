@@ -6,6 +6,7 @@ public enum Runner { Mac, Linux, Windows, SelfHosted, SelfHostedMac, Unknown }
 public sealed record Repository(string Id, string Owner, string Name, bool Watched = true);
 
 /// Times are in seconds relative to the session's epoch.
+/// StartedAt is when a runner started the job, or null if none did.
 public sealed record Job(string Id, Repository Project, string Name, string Workflow, string Branch,
     int Run, int Attempt, Runner Runner, string Labels, JobStatus Status, int Since, int? End = null,
     long RunId = 0, string Url = "", string Conclusion = "", string RawStatus = "",

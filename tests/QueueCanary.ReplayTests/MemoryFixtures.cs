@@ -459,8 +459,9 @@ internal static partial class ProfileFixtures
         /// Whether listing a whole week finds anything. Off by default, so other cases cannot lean on it.
         public bool Listed;
         public int Lists, JobCreated = clock.Seconds - 300;
-        public string? ListFailure;
+        public string? ListFailure, WatchedFailure, OtherFailure;
         public Action? BeforeList;
+        public FeedException? LoginFailure;
         public int JobReads => paths.Count(p => p.Contains("/jobs?"));
         private readonly System.Collections.Concurrent.ConcurrentQueue<string> paths = [];
         public int Reads(long id) => paths.Count(p => p.EndsWith($"/runs/{id}"));
@@ -481,11 +482,13 @@ internal static partial class ProfileFixtures
             paths.Enqueue(path);
             static Task<JsonElement> Json(object value) => Task.FromResult(JsonSerializer.SerializeToElement(value));
             static string Time(int at) => DateTimeOffset.FromUnixTimeSeconds(at).ToString("yyyy-MM-ddTHH:mm:ssZ");
+            if (path == "user" && LoginFailure is { } login) throw login;
             if (path == "user") return Json(new { login = Account.Login, id = Account.Id });
             if (path == "rate_limit") return Json(new { resources = new { core = new { remaining = 4000, limit = 5000, reset = 0 } } });
             if (path.StartsWith("user/repos"))
                 return Json(Account == Original ? Array.Empty<object>() : new object[] { new { name = "a", owner = new { login = Account.Login } } });
             if (path.StartsWith("user")) return Json(Array.Empty<object>());
+            if (path.Contains("/AdamE.Firestore.Peerless/") && OtherFailure is { } other) throw new FeedException(other);
             if (!path.Contains("/oahu/actions/")) return Json(new { total_count = 0, workflow_runs = Array.Empty<object>() });
             object Run(ApiRun r) => new
             {
@@ -521,6 +524,7 @@ internal static partial class ProfileFixtures
                 var active = path.Contains("status=in_progress") ? Runs.Where(r => r.Conclusion == null).Select(Run).ToArray() : [];
                 return Json(new { total_count = active.Length, workflow_runs = active });
             }
+            if (path.EndsWith("runs?per_page=10") && WatchedFailure is { } trouble) throw new FeedException(trouble);
             if (path.EndsWith("runs?per_page=10"))
                 return Json(new { workflow_runs = Runs.Where(r => !Hidden.Contains(r.Id)).OrderByDescending(r => r.Id).Select(Run).ToArray() });
             var run = Runs.Single(r => path.Contains($"/runs/{r.Id}/") || path.EndsWith($"/runs/{r.Id}"));
@@ -530,7 +534,7 @@ internal static partial class ProfileFixtures
             if (WithoutJobs) return Json(new { total_count = 0, jobs = Array.Empty<object>() });
             return Json(new { total_count = 1, jobs = new[] { new { id = run.Id * 100 + run.Attempt, name = $"Job {run.Id}",
                 status = run.Conclusion == null ? "in_progress" : "completed", conclusion = run.Conclusion, labels = new[] { "xcode-27" },
-                created_at = Time(JobCreated), started_at = Time(JobCreated + 5), completed_at = run.Conclusion == null ? null : Time(run.Updated) } } });
+                created_at = Time(JobCreated), started_at = Time(JobCreated + 5), completed_at = run.Conclusion == null ? null : Time(run.Updated), runner_id = 7 } } });
         }
     }
 }

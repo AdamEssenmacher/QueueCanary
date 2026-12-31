@@ -61,6 +61,22 @@ internal static partial class ProfileFixtures
         api.Created = clock.Seconds - 20;
         await Read(ProjectSample.Empty(Replay.Oahu) with { Started = clock.Seconds - 38, Observed = clock.Seconds - 30, Error = "" }, "in_progress", clock.Seconds - 15);
         Check(RunnerWait.From(last!.Jobs.Single())!.Seconds == 5, "A quick start between two checks counts");
+
+        // GitHub also gives a start time to jobs that never got a runner.
+        foreach (int? none in new int?[] { 0, null })
+            foreach (string result in new[] { "failure", "cancelled", "skipped" })
+            {
+                api.Created = clock.Seconds;
+                await Read(ProjectSample.Empty(Replay.Oahu), "queued");
+                (api.Runner, api.Result) = (none, result);
+                job = await Read(last!, "completed", api.Created);
+                Check(RunnerWait.From(job) == null && job.Since == api.Created, "A job that never got a runner has no wait");
+                api.Runner = 7;
+            }
+        await Read(ProjectSample.Empty(Replay.Oahu), "queued");
+        api.Result = "cancelled";
+        job = await Read(last!, "completed", api.Created + 20);
+        Check(RunnerWait.From(job)!.Seconds == 20, "Cancelling a job after it started keeps its wait");
         Console.WriteLine("PASS queue times from GitHub, across slow checks, sleep and approvals");
     }
 
@@ -68,7 +84,8 @@ internal static partial class ProfileFixtures
 
     private sealed class OneJobApi : IGitHubApi
     {
-        public string Status = "";
+        public string Status = "", Result = "success";
+        public int? Runner = 7;
         public int Created;
         public int? Started;
         public Action? OnRead;
@@ -82,8 +99,8 @@ internal static partial class ProfileFixtures
             if (!path.Contains("/jobs?"))
                 return Json(new { total_count = 1, workflow_runs = new[] { new { id = 1, run_attempt = 1, run_number = 1,
                     status = done ? "completed" : "in_progress", conclusion = done ? "success" : null } } });
-            return Json(new { total_count = 1, jobs = new[] { new { id = 5, name = "Job", status = Status, conclusion = done ? "success" : null,
-                labels = new[] { "xcode-27" }, created_at = Time(Created), started_at = Time(Started) } } });
+            return Json(new { total_count = 1, jobs = new[] { new { id = 5, name = "Job", status = Status, conclusion = done ? Result : null,
+                labels = new[] { "xcode-27" }, created_at = Time(Created), started_at = Time(Started), runner_id = Runner } } });
         }
     }
 
@@ -204,6 +221,23 @@ internal static partial class ProfileFixtures
         int[] Loaded() => Enumerable.Range(20, 12).Where(n => Saved(n)?.Jobs.Length == 1).ToArray();
         Check(Loaded().SequenceEqual([27, 28, 29, 30, 31]) && session.Changes.Items.Count(c => c.Branch.StartsWith("burst")) == 12,
             "Show every missed failure at once and load five of their job lists");
+        // GitHub limits the next refresh, so the rest wait for the pause to end.
+        api.WatchedFailure = "Rate limited";
+        reads = api.JobReads;
+        clock.Advance(30);
+        await Refresh(session);
+        Check(api.JobReads == reads && Loaded().Length == 5, "Ask for nothing during a rate limit");
+        api.WatchedFailure = "GitHub timed out";
+        clock.Advance(301);
+        await Refresh(session);
+        Check(api.JobReads == reads, "Nor for a repository that could not be refreshed");
+        api.WatchedFailure = null;
+        api.OtherFailure = "Rate limited";
+        clock.Advance(30);
+        await Refresh(session);
+        Check(session.Projects.Items.Any(p => p.Key == "oahu" && !p.Stale) && api.JobReads - reads == 1, "The limit covers repositories that did refresh");
+        api.OtherFailure = null;
+        clock.Advance(271);
         for (int i = 0; i < 2; i++) { clock.Advance(30); await Refresh(session); }
         Check(Loaded().Length == 12, "The rest follow");
 
@@ -310,8 +344,6 @@ internal static partial class ProfileFixtures
         api.BeforeList = () => api.Account = Other;
         await Refresh(session);
         Check(api.Lists > lists, "The switch happens during the list");
-        // Let the app notice the other account, whichever reader sees it first.
-        await Refresh(session);
         Check(session.Sample.Current.Owner == Other.Login, "Follow the account");
         Check(Saved(42) == null && Row(session, "switched") == null, "Another account never receives or saves the list");
         api.BeforeList = null;
@@ -319,6 +351,24 @@ internal static partial class ProfileFixtures
         clock.Advance(600);
         await Refresh(session);
         Check(Saved(42) != null && session.IsUnseenFailure(42), "Returning finds it");
+
+        // Signing out during a list shows at once. A brief login failure keeps the rows but marks them stale.
+        foreach (bool brief in new[] { true, false })
+        {
+            clock.Advance(3601);
+            session.ScanOwners();
+            await QuietSession(session);
+            lists = api.Lists;
+            api.BeforeList = () => api.LoginFailure = new(brief ? "GitHub timed out" : "Sign in with gh auth login");
+            await Refresh(session);
+            Check(api.Lists > lists && session.Connection.Current.Issue.Length > 0 && !session.Connection.Current.Refreshing, "Report a login failure at once");
+            Check(session.Projects.Items.Any(p => p.Watched) == brief && session.Projects.Items.All(p => !p.Watched || p.Stale), "Never show unverified rows as current");
+            (api.BeforeList, api.LoginFailure) = (null, null);
+            lists = api.Lists;
+            clock.Advance(60);
+            await Refresh(session);
+            Check(session.Connection.Current.Issue == "" && api.Lists > lists == !brief, "Recover, and repeat the list at once only after signing in");
+        }
 
         // Cleared history stays cleared, though GitHub still lists every run.
         clock.Advance(30);

@@ -211,6 +211,8 @@ public sealed partial class ActionsFeed(IGitHubApi api, TimeProvider clock)
         var labels = item.GetProperty("labels").EnumerateArray().Select(x => x.GetString() ?? "").ToArray();
         int? end = status == JobStatus.Completed ? Timestamp(item, "completed_at") ?? observed : null;
         int? started = Timestamp(item, "started_at");
+        // GitHub gives a start time even to jobs that never got a runner, usually their creation time.
+        bool ran = item.TryGetProperty("runner_id", out var runner) && runner.ValueKind == JsonValueKind.Number && runner.GetInt64() > 0;
         // An approval or another run can hold a job after GitHub creates it, and GitHub doesn't report
         // when it was released. Trust the creation time of a job seen in the queue, or one that started
         // before the next check. Otherwise the job may have been held for hours.
@@ -222,7 +224,7 @@ public sealed partial class ActionsFeed(IGitHubApi api, TimeProvider clock)
             : queued ?? (lastCheck != null && old?.Status == status && old.RawStatus == raw ? old.Since : observed);
         return new Job(Job.Key(project, run.Id, run.Attempt, jobId), project, Text(item, "name"), run.Name, run.Branch,
             run.Number, run.Attempt, Classify(labels), string.Join(", ", labels), status, since, end, run.Id,
-            Job.Link(project, run.Id, jobId), Text(item, "conclusion"), raw, jobId, started) { QueuedAt = queued };
+            Job.Link(project, run.Id, jobId), Text(item, "conclusion"), raw, jobId, ran ? started : null) { QueuedAt = queued };
     }
 
     private async Task<List<JsonElement>> Pages(string prefix, string field, CancellationToken token)

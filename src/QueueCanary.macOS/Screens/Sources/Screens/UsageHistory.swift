@@ -261,7 +261,7 @@ private struct WaitBreakdown: View {
                     ForEach(report.projects, id: \.project) { row in waitRow(row) }
                 }.monospacedDigit()
             }
-            Text("Wait times run from when GitHub created a job until a runner started it. Cancelled jobs and ongoing waits are excluded.")
+            Text("Wait times run from when GitHub created a job until a runner started it. Jobs that never got a runner and ongoing waits are excluded.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if !queued.isEmpty {
                 Divider().padding(.vertical, 3)
