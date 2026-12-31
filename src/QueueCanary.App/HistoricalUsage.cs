@@ -80,7 +80,7 @@ public sealed partial class MonitorSession
         var personal = SampleFor(state.Personal);
         var contributor = SampleFor(state.Contributor);
         UpdateHistory(Finished(new(now, historySession, Contributor.Length == 0 ? [personal] : [personal, contributor],
-            watched ? TakeWaits() : null)));
+            watched && recalled ? TakeWaits() : null)));
     }
 
     private static HistoryReport BuildReport(IUsageStore store, HistoryFilter choice, int now)

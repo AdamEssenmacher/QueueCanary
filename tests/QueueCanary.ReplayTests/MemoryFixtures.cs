@@ -446,7 +446,7 @@ internal static partial class ProfileFixtures
     }
 
     private sealed record ApiRun(long Id, string Branch, string? Conclusion, int Attempt = 1, int Pull = 0, int Updated = 0,
-        string Sha = "", int Flow = 1);
+        string Sha = "", int Flow = 1, int Created = 0);
 
     /// One repository with runs that can leave the recent page.
     private sealed class MemoryApi(MemoryClock clock) : IGitHubApi
@@ -493,7 +493,7 @@ internal static partial class ProfileFixtures
                 head_sha = r.Sha.Length > 0 ? r.Sha : $"sha{r.Id}", status = r.Conclusion == null ? "in_progress" : "completed", conclusion = r.Conclusion,
                 @event = r.Branch == "main" ? "push" : "pull_request", display_title = $"Title {r.Id}",
                 actor = new { login = Original.Login }, head_repository = new { full_name = "AdamEssenmacher/oahu" },
-                repository = new { id = 1 }, created_at = "2026-12-30T11:50:00Z", updated_at = Time(r.Updated),
+                repository = new { id = 1 }, created_at = r.Created == 0 ? "2026-12-30T11:50:00Z" : Time(r.Created), updated_at = Time(r.Updated),
                 pull_requests = r.Pull == 0 ? [] : new[] { new { number = r.Pull, head = new { @ref = r.Branch }, @base = new { repo = new { id = 1 } } } }
             };
             if (path.Contains("created="))
@@ -502,7 +502,18 @@ internal static partial class ProfileFixtures
                 if (ListFailure is { } failure) throw new FeedException(failure);
                 BeforeList?.Invoke();
                 var page = int.Parse(path[(path.LastIndexOf('=') + 1)..]);
-                var all = !Listed ? [] : Runs.Where(r => r.Conclusion != null && !Deleted.Contains(r.Id)).OrderByDescending(r => r.Id).ToArray();
+                // As on GitHub, search by creation time and result, newest first.
+                var query = System.Web.HttpUtility.ParseQueryString(path[path.IndexOf('?')..]);
+                string created = query["created"]!, status = query["status"]!;
+                bool Matches(ApiRun r)
+                {
+                    string at = r.Created == 0 ? "2026-12-30T11:50:00Z" : Time(r.Created);
+                    var ends = created.Split("..");
+                    return (status == "completed" || status == r.Conclusion) && (ends.Length == 2
+                        ? string.CompareOrdinal(at, ends[0]) >= 0 && string.CompareOrdinal(at, ends[1]) <= 0
+                        : string.CompareOrdinal(at, created[2..]) >= 0);
+                }
+                var all = !Listed ? [] : Runs.Where(r => r.Conclusion != null && Matches(r) && !Deleted.Contains(r.Id)).OrderByDescending(r => r.Id).ToArray();
                 return Json(new { total_count = all.Length, workflow_runs = all.Skip((page - 1) * 100).Take(100).Select(Run) });
             }
             if (path.Contains("status="))

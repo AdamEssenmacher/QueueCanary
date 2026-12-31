@@ -17,6 +17,8 @@ public sealed partial class MonitorSession
     private readonly Dictionary<(long, int), int> askJobsAt = [];
     // When each watched repository started counting. Earlier failures are old news.
     private readonly Dictionary<string, int> baselines = [];
+    // When each repository was first read while the saved times were still loading.
+    private readonly Dictionary<string, int> firstReads = [];
     private readonly Dictionary<long, RunnerWait> unsavedWaits = [];
     private readonly HashSet<long> measured = [];
     private CancellationTokenSource? catching;
@@ -122,7 +124,7 @@ public sealed partial class MonitorSession
     }
 
     // Adds no capacity reading.
-    private void SaveFinished() => UpdateHistory(Finished(new(Now, historySession, [], null)));
+    private void SaveFinished(RunnerWait[]? waits = null) => UpdateHistory(Finished(new(Now, historySession, [], waits)));
 
     private HistoryBatch Finished(HistoryBatch batch) => batch with {
         Finished = TakeUnsaved(), Deleted = deleted.ToArray(),
@@ -133,6 +135,9 @@ public sealed partial class MonitorSession
     {
         var watched = samples.Select(s => BaselineKey(s.Project)).ToHashSet();
         foreach (var key in baselines.Keys.Where(k => !watched.Contains(k)).ToArray()) baselines.Remove(key);
+        // A saved time or an explicit reset comes before the first read.
+        foreach (var (key, at) in firstReads.Where(f => watched.Contains(f.Key))) baselines.TryAdd(key, at);
+        firstReads.Clear();
         foreach (var source in samples.Where(s => s.Fresh)) baselines.TryAdd(BaselineKey(source.Project), Now);
     }
 
@@ -164,7 +169,7 @@ public sealed partial class MonitorSession
 
     private void Measure(Job job)
     {
-        if (RunnerWait.From(job) is not { } wait || wait.Started <= clearedAt ||
+        if (storage == null || RunnerWait.From(job) is not { } wait || wait.Started <= clearedAt ||
             wait.Started < Now - HistoryAnalysis.Retention || !measured.Add(wait.JobId)) return;
         unsavedWaits[wait.JobId] = wait;
     }

@@ -26,6 +26,7 @@ public sealed partial class MonitorSession
         memoryVersion++;
         memory.Clear();
         early.Clear();
+        firstReads.Clear();
         alerts.Clear();
         unsaved.Clear();
         deleted.Clear();
@@ -72,6 +73,7 @@ public sealed partial class MonitorSession
         }
         foreach (var baseline in saved.Baselines) baselines.TryAdd(baseline.Repository, baseline.At);
         clearedAt = Math.Max(clearedAt, saved.ClearedAt);
+        foreach (long id in unsavedWaits.Values.Where(w => w.Started <= clearedAt).Select(w => w.JobId).ToArray()) unsavedWaits.Remove(id);
         recalling = false;
         recalled = true;
         foreach (var run in early.Values) Keep(run);
@@ -79,7 +81,7 @@ public sealed partial class MonitorSession
         Remember();
         Publish(false);
         // Save what arrived during the load now.
-        if (unsaved.Count > 0) SaveFinished();
+        if (unsaved.Count > 0 || unsavedWaits.Count > 0) SaveFinished(TakeWaits());
         else if (!saved.Baselines.ToHashSet().SetEquals(SavedBaselines())) SaveBaselines();
         CatchUp();
     }
@@ -97,9 +99,14 @@ public sealed partial class MonitorSession
         foreach (var run in samples.Where(s => s.Fresh).SelectMany(FinishedIn))
             if (recalled) Keep(run);
             else Merge(early, run);
-        if (!recalled) { Recall(); return; }
-        SetBaselines();
         foreach (var job in samples.Where(s => s.Fresh).SelectMany(s => s.Jobs)) Measure(job);
+        if (!recalled)
+        {
+            foreach (var source in samples.Where(s => s.Fresh)) firstReads.TryAdd(BaselineKey(source.Project), Now);
+            Recall();
+            return;
+        }
+        SetBaselines();
         int oldest = Now - HistoryAnalysis.Retention;
         foreach (long id in memory.Where(m => m.Value.Run.Finished < oldest).Select(m => m.Key).ToArray()) memory.Remove(id);
         foreach (var key in alerts.Where(a => a.Value.At < oldest).Select(a => a.Key).ToArray()) alerts.Remove(key);

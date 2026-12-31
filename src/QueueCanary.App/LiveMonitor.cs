@@ -171,6 +171,7 @@ public sealed partial class MonitorSession
         // Watching a repository again starts fresh, even if no refresh ran in between.
         if (watching) baselines[BaselineKey(project)] = Now;
         else baselines.Remove(BaselineKey(project));
+        firstReads.Remove(BaselineKey(project));
         caughtUp.Remove(BaselineKey(project));
         catchUpAfter.Remove(BaselineKey(project));
         Stop();

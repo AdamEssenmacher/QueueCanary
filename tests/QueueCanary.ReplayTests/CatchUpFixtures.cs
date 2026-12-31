@@ -128,10 +128,15 @@ internal static partial class ProfileFixtures
         session.Stop();
         clock.Advance(7200);
         api.Runs = [.. api.Runs, new(5, "closed", "failure", Updated: clock.Seconds - 3600), new(6, "closed-ok", "success", Updated: clock.Seconds - 3600)];
-        api.Hidden.UnionWith([5, 6]);
+        // This one waited eight days for approval. The others are too old to matter.
+        api.Runs = [.. api.Runs, new(9, "approved", "timed_out", Updated: clock.Seconds - 3600, Created: clock.Seconds - 8 * Day),
+            new(10, "stale", "failure", Updated: clock.Seconds - 8 * Day, Created: clock.Seconds - 9 * Day)];
+        api.Hidden.UnionWith([5, 6, 9, 10]);
         session = await Open();
         Check(Row(session, "closed") is { Status: "Failed" } && session.Jobs.Items.Any(j => j.Name == "Job 5") &&
             Row(session, "closed-ok") is { Status: "Passed" }, "Find what finished while the app was closed");
+        Check(Row(session, "approved") is { Status: "Failed" } && session.IsUnseenFailure(9) && Saved(9)?.Jobs.Length == 1 && Saved(10) == null,
+            "Find a new failure in a run created over a week ago");
         Check(session.IsUnseenFailure(5) && !session.IsUnseenFailure(2) && !session.IsUnseenFailure(6), "Only the new failure is news");
         session.MarkAlert(AlertKind.Failure, 5, seen: true);
         await QuietSession(session);
@@ -374,6 +379,43 @@ internal static partial class ProfileFixtures
         }
         store.LoadGate = null;
         Check(store.Load(clock.Seconds).Baselines.Length == 2, "Clearing during a slow load saves every starting time");
+
+        // A slow load loses neither the first starting time nor a job that comes and goes meanwhile.
+        async Task<MonitorSession> LoadSlowly(int id, Action? beforeLoad = null)
+        {
+            api.Runs = [];
+            session = new MonitorSession(settings, _ => store, source: api, timeProvider: clock);
+            using (store.LoadGate = new(false))
+            {
+                session.SetLive(true);
+                await Settled(session);
+                async Task Next() { clock.Advance(20); session.Refresh(true); await Settled(session); }
+                api.JobCreated = clock.Seconds + 5;
+                api.Runs = [new(id, "brief", null)];
+                await Next();
+                api.Finish(id, "failure");
+                await Next();
+                api.Hidden.Add(id);
+                await Next();
+                Check(session.Jobs.Items.Count == 0, "The job left before saved history loaded");
+                beforeLoad?.Invoke();
+                store.LoadGate.Set();
+                await QuietSession(session);
+            }
+            store.LoadGate = null;
+            return session;
+        }
+        int Waits() => store.Read(Original.Login, true, 0, clock.Seconds).Waits.Length;
+        store.Clear(clock.Seconds);
+        clock.Advance(60);
+        session = await LoadSlowly(50);
+        Check(session.IsUnseenFailure(50), "Count from the first refresh, not from when loading ended");
+        Check(Waits() == 1, "Save the wait of a job that left during the load");
+        session.Stop();
+        clock.Advance(60);
+        session = await LoadSlowly(51, () => store.Clear(clock.Seconds));
+        Check(Waits() == 0, "A clear found while loading also drops waits from before it");
+        session.Stop();
         Console.WriteLine("PASS runs missed while closed, asleep, offline or in a burst, and which failures are news");
     });
 }
