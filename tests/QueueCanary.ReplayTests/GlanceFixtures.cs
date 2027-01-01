@@ -358,6 +358,7 @@ internal static partial class ProfileFixtures
         session.Advance(); session.Advance();
         Check(session.Bird.Current.Mood == Mood.Failed, "With the popover closed, the next failure is news");
         await SavedWaits();
+        await UnreadableHistory();
         Console.WriteLine("PASS the bird through a session: failures, opening, reruns, restarts, lost connections and long waits");
     });
 
@@ -383,5 +384,36 @@ internal static partial class ProfileFixtures
         await QuietSession(session);
         Check(session.Bird.Current.Mood == Mood.Working, "Cleared waits no longer do");
         session.Stop();
+    });
+
+    // A database that can't be read must not silence the bird.
+    private static Task UnreadableHistory() => WithDatabase(async path =>
+    {
+        foreach (bool stored in new[] { true, false })
+        {
+            var clock = new MemoryClock();
+            var api = new MemoryApi(clock) { Runs = [new(1, "old", "failure", Updated: clock.Seconds - 900), new(2, "topic", null)] };
+            var settings = ProfileStore.InMemory();
+            var profile = settings.Load(Original)! with { Watched = ["oahu"] };
+            settings.Save(profile);
+            var broken = new FlakyStore(new UsageStore(path, profile.HistoryKey)) { FailLoads = int.MaxValue };
+            var session = new MonitorSession(settings, stored ? _ => broken : null, source: api, timeProvider: clock);
+            session.SetLive(true);
+            await QuietSession(session);
+            Check(session.Bird.Current.Mood == Mood.Working && session.Attention.Items.Any(r => r.Section == "Failed"),
+                $"A failure from before this session is listed but isn't news: {session.Bird.Current}");
+            clock.Advance(10);
+            api.Finish(2, "failure");
+            foreach (int wait in new[] { 5, 30 })
+            {
+                clock.Advance(wait);
+                session.Refresh(true);
+                await QuietSession(session);
+            }
+            Check(session.Bird.Current.Mood == Mood.Failed, $"A failure this session watched is news, stored {stored}: {session.Bird.Current}");
+            session.SetWatching(true);
+            Check(session.Bird.Current.Mood == Mood.Quiet, "And opening the popover still clears it");
+            session.Stop();
+        }
     });
 }
