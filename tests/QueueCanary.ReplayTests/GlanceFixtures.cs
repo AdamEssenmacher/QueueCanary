@@ -128,6 +128,12 @@ internal static class GlanceFixtures
             Run(3, result: "failure", trigger: "push", branch: "main", commit: "c")], Task(2, JobStatus.Waiting));
         Check(pending.Rows.Select(r => r.Section).SequenceEqual([GlanceSection.Waiting, GlanceSection.Failed]) &&
             pending.Rows[0] is { Problem: "CI failed", Reason: "Needs approval." }, "A replaced failure stays while its change still needs approval");
+        // GitHub reports a run that needs approval before it starts as already completed.
+        var unapproved = See([Run(1, result: "failure", trigger: "push", branch: "main", commit: "b"), Run(2, result: "action_required", trigger: "push", branch: "main", commit: "b", name: "Deploy"),
+            Run(3, result: "failure", trigger: "push", branch: "main", commit: "c")]);
+        Check(unapproved.Rows.Select(r => r.Section).SequenceEqual([GlanceSection.Waiting, GlanceSection.Failed]) &&
+            unapproved.Rows[0] is { Problem: "CI failed", Reason: "Needs approval." } && unapproved.Bird.Text == "Peerless failed",
+            "And while a run that never started needs approval");
         var moved = See([Run(1, result: "failure", trigger: "workflow_dispatch", pull: 0), Run(2, result: "failure", commit: "b"), Run(3, commit: "c")], Task(3, JobStatus.Running));
         Check(Row(moved)?.Failures is [(1, 1)], "A newer failure that is no longer shown replaces nothing");
         Check(Row(See([Run(1, result: "failure", trigger: "push", branch: "main", attempt: 2), Run(2, result: "failure", trigger: "push", branch: "main", ended: Day + 1)]))

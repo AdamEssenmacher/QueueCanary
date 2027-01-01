@@ -148,10 +148,10 @@ public sealed record Glance(Bird Bird, GlanceRow[] Rows, string Folded)
                     return new(change.Id, GlanceSection.Failed, change.Title, Join(Place(change), problem), $"{Duration(now - order)} ago",
                         "", "", "", FailedLink(change, failures, jobs), change.Status, true) { Failures = failures };
                 // An old or replaced failure still shows while another of its runs is held for approval.
-                if (!change.Deciding.Any(r => r.Active)) return null;
+                // GitHub reports a run that needs approval before it starts as already completed.
+                if (!change.Deciding.Any(r => r.Active || r.Conclusion == "action_required")) return null;
             }
 
-            // GitHub reports a run that needs approval before it starts as already completed.
             if (!change.Active && order < now - Day) return null;
             var open = jobs.Where(j => j.Status != JobStatus.Completed).ToArray();
             var queued = open.Where(j => j.Status == JobStatus.Queued).OrderBy(Queued).ToArray();

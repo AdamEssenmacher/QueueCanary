@@ -51,7 +51,8 @@ struct Dashboard: View {
     @State private var diagnostics = false
     @State private var settings = false
     @State private var selection: JobRow.ID?
-    // One change's jobs, after opening it from the popover.
+    // One change's jobs, after opening it from the popover. Nothing in the sidebar is selected meanwhile,
+    // so that picking anything there, "All jobs" included, shows that instead.
     @State private var change: String?
     private static let changePrefix = "@change/"
     @State private var sortOrder: [KeyPathComparator<TableSlot>] = []
@@ -66,7 +67,7 @@ struct Dashboard: View {
         _change = State(initialValue: opened ? String(route.dropFirst(Self.changePrefix.count)) : nil)
         let repository = opened || ["@find", "@diagnostics", "@settings"].contains(route) ? "" : route
         let startHistory = model.connection.live && ProcessInfo.processInfo.arguments.contains("--history")
-        _scope = State(initialValue: startHistory && repository.isEmpty ? "@history" : repository)
+        _scope = State(initialValue: opened ? nil : startHistory && repository.isEmpty ? "@history" : repository)
         _contributor = State(initialValue: model.connection.live && model.projects.contains {
             $0.key == repository && $0.owner != model.sample.owner
         })
@@ -134,7 +135,7 @@ struct Dashboard: View {
             else { selection = nil }
         }
         .onChange(of: scope) { _, selected in
-            if selected != "" { change = nil }
+            if selected != nil { change = nil }
             guard selected != "@history" else { return }
             if let project = model.projects.first(where: { $0.key == selected }) {
                 contributor = live && project.owner != sample.owner
@@ -165,8 +166,19 @@ struct Dashboard: View {
             query = ""
             change = nil
             if target.repository.hasPrefix(Self.changePrefix) {
-                (scope, runner, selection) = ("", "All runners", nil)
+                (scope, runner, selection) = (nil, "All runners", nil)
                 change = String(target.repository.dropFirst(Self.changePrefix.count))
+                if ProcessInfo.processInfo.arguments.contains("--smoke") {
+                    // Pick "All jobs" as a click in the sidebar would.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
+                        let filtered = change != nil
+                        scope = ""
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
+                            if filtered && change == nil { print("PASS change filter") }
+                            fflush(stdout)
+                        }
+                    }
+                }
                 return
             }
             let next = live ? routes.resolve(target.repository) : target.repository
@@ -233,7 +245,7 @@ struct Dashboard: View {
                 Text(title).font(.title3.bold()).lineLimit(1)
                 Text("\(rows.count)").foregroundStyle(.secondary).monospacedDigit()
                 if change != nil {
-                    Button("Show all jobs", systemImage: "xmark.circle.fill") { change = nil }
+                    Button("Show all jobs", systemImage: "xmark.circle.fill") { scope = "" }
                         .buttonStyle(.plain).labelStyle(.iconOnly).foregroundStyle(.secondary).help("Show all jobs")
                 }
                 Spacer()
@@ -403,7 +415,7 @@ struct Dashboard: View {
                 if change != nil && query.isEmpty && runner == "All runners" {
                     VStack {
                         Label("No jobs loaded for this change", systemImage: "tray").font(.headline)
-                        Button("Show all jobs") { change = nil }
+                        Button("Show all jobs") { scope = "" }
                     }
                 } else if !query.isEmpty || runner != "All runners" {
                     VStack {

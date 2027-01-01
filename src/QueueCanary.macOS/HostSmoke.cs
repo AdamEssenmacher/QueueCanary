@@ -206,6 +206,9 @@ public sealed partial class AppDelegate
             await Task.Delay(400);
             CheckScreens(1);
             Check(session.Sample.Current.Tick == 52, "dashboard reopened");
+            // Swift then picks "All jobs" in the sidebar and checks that the change's filter goes.
+            session.OpenChange(session.Attention.Items[0].Key);
+            await Task.Delay(350);
             dashboard!.Close();
             await Task.Delay(100);
             CheckScreens(0);

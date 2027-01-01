@@ -75,6 +75,8 @@ internal static class GlanceRandom
             var row = rows.GetValueOrDefault(change.Id);
             bool active = change.Deciding.Any(r => r.Active);
             Check(!active || row is { Section: not GlanceSection.Folded }, "work that hasn't finished is listed");
+            bool approval = change.Deciding.Any(r => r.Conclusion == "action_required") && change.Deciding.Max(r => r.Finished) >= Now - Glance.Day;
+            Check(!approval || row is { Section: not GlanceSection.Folded }, "a change that needs approval is listed for a day");
             // A failure may leave once a day has passed, a later run of the same workflow on that branch passed,
             // or a later change of the user's shows the same workflow failing.
             bool old = change.Deciding.Max(r => r.Finished) < Now - Glance.Day;
