@@ -17,6 +17,7 @@ public sealed record Baseline(string Repository, int At);
 public sealed record SavedActivity(SavedRun[] Runs, Alert[] Alerts, int ClearedAt)
 {
     public Baseline[] Baselines { get; init; } = [];
+    public RunnerWait[] Waits { get; init; } = [];
     public static SavedActivity Empty { get; } = new([], [], 0);
 }
 
@@ -132,6 +133,7 @@ public sealed partial class UsageStore
             SELECT kind,id,attempt,at,seen,notified FROM alerts WHERE account=$account;
             SELECT at FROM cleared WHERE account=$account;
             SELECT repo,at FROM baselines WHERE account=$account;
+            SELECT owner,job,project,kind,started,seconds FROM runner_waits WHERE account=$account;
             """;
         cmd.Parameters.AddWithValue("$account", account);
         using var r = cmd.ExecuteReader();
@@ -168,7 +170,10 @@ public sealed partial class UsageStore
         r.NextResult();
         var baselines = new List<Baseline>();
         while (r.Read()) baselines.Add(new(r.GetString(0), r.GetInt32(1)));
-        return new(runs.ToArray(), alerts.ToArray(), cleared) { Baselines = baselines.ToArray() };
+        r.NextResult();
+        var waits = new List<RunnerWait>();
+        while (r.Read()) waits.Add(new(r.GetString(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetInt32(4), r.GetInt32(5)));
+        return new(runs.ToArray(), alerts.ToArray(), cleared) { Baselines = baselines.ToArray(), Waits = waits.ToArray() };
     }
 
     // Seen and notified only ever turn on.

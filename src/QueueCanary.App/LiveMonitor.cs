@@ -280,6 +280,7 @@ public sealed partial class MonitorSession
     {
         int now = Now;
         if (suspended) return;
+        ShowGlance();
         if (visible) sample.Set(sample.Current with { Second = now, Tick = sample.Current.Tick + 1 });
         bool low = polling.Budget is { Low: true } budget && budget.Reset > now;
         int interval = failures > 0 ? 0 : low ? 300 : visible ? 30 : 120;
@@ -314,7 +315,9 @@ public sealed partial class MonitorSession
         int updated = samples.Where(s => s.Fresh).Select(s => s.Observed).DefaultIfEmpty().Min();
 
         var byProject = all.ToDictionary(s => s.Project);
-        var grouped = shown.SelectMany(s => Change.Group(s.Project, s.Runs, s.Jobs, Login)).ToArray();
+        var sources = shown.Select(s => new GlanceSource(s.Project, s.Runs, Change.Group(s.Project, s.Runs, s.Jobs, Login),
+            s.Jobs, s.Fresh && s.Observed > 0, s.Observed)).ToArray();
+        var grouped = sources.SelectMany(s => s.Changes).ToArray();
         var links = Link(grouped);
         jobs.Reconcile(rows.Select(j => ToRow(j, links.GetValueOrDefault((j.Project, j.RunId)), byProject[j.Project])));
         changes.Reconcile(grouped.OrderBy(c => c.Status).Select(c =>
@@ -333,6 +336,7 @@ public sealed partial class MonitorSession
             updated, issue, usage.Checked > 0, retry, waits));
         sample.Set(new(sample.Current.Tick + 1, now, false, Login, usage.Macs, Limits.Macs, usage.Hosted,
             Limits.Hosted, usage.Queued, usage.MacQueued, rows.Count(j => j.Project.Watched && j.Status == JobStatus.Queued), 0));
+        ShowLive(sources, context);
     }
 
     private static string Key(Repository p) => p.Watched ? p.Id : $"{p.Owner}/{p.Id}";

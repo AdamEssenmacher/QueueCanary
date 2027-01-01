@@ -1,5 +1,6 @@
 using AdamE.Oahu;
 using QueueCanary.App;
+using QueueCanary.Core;
 
 namespace QueueCanary.Mac;
 
@@ -33,8 +34,7 @@ public sealed partial class AppDelegate
     private void CheckScreens(int count)
     {
         Check(OahuScreens.OpenScreens.Count == count, $"expected {count} OAHU screens");
-        // The status button observes the same source even when both surfaces are closed.
-        Check(((CountedState)samples).Active == count + 1, $"expected {count + 1} subscriptions");
+        Check(((CountedState)samples).Active == count, $"expected {count} subscriptions");
     }
 
     private static bool InventoryReady(Coverage coverage, int watched)
@@ -67,7 +67,7 @@ public sealed partial class AppDelegate
             var watched = session.Projects.Items.Where(p => p.Watched).ToArray();
             Check(watched.Length > 0 && watched.All(p => p.Observed > 0), "All watched repositories");
             Check(session.Jobs.Items.All(j => j.Url.StartsWith("https://github.com/")), "Live links");
-            await WaitFor(() => session.Sample.Current.MacLimit == 8 && status.Button!.Title.EndsWith("/8"));
+            await WaitFor(() => session.Sample.Current.MacLimit == 8 && session.Summary.Current.Macs is "Full" or [.., '8']);
             Check(session.Sample.Current.HostedLimit == 20, "macOS override preserves hosted limit");
             Console.WriteLine("PASS native settings and status item");
             for (int i = 0; i < 1450 && session.Coverage.Current.Scanning; i++) await Task.Delay(100);
@@ -86,7 +86,8 @@ public sealed partial class AppDelegate
             Check(popover?.Shown == true, "Live popover visible");
             foreach (var project in session.Projects.Items.Where(p => p.Watched))
                 Console.WriteLine($"{project.Name} {project.Running} running, {project.Queued} queued");
-            Console.WriteLine($"Mac status {status.Button.Title} · {session.Jobs.Items.Count} jobs");
+            Console.WriteLine($"Bird {session.Bird.Current.Mood} · {session.Attention.Items.Count} changes · {session.Jobs.Items.Count} jobs");
+            Check(session.Bird.Current.Mood != Mood.Offline && session.Attention.Items.All(r => r.Url.StartsWith("https://github.com/")), "Live popover rows");
             popover!.Close();
             session.Refresh();
             for (int i = 0; i < 600 && session.Connection.Current.Refreshing; i++) await Task.Delay(100);
@@ -141,6 +142,15 @@ public sealed partial class AppDelegate
         }
     }
 
+    private async Task CheckBird(Mood mood, string text)
+    {
+        // Observers hear about a change on a later turn of the main loop.
+        await Task.Delay(30);
+        var button = status.Button!;
+        Check(session.Bird.Current.Mood == mood && button.Title.Trim() == text && button.Image != null &&
+            button.ToolTip == session.Bird.Current.Label && button.AccessibilityLabel == session.Bird.Current.Label, $"Bird {mood} {text}: {session.Bird.Current}, title \"{button.Title}\", tip {button.ToolTip}, label {button.AccessibilityLabel}, image {button.Image != null}");
+    }
+
     private async Task ExerciseHost()
     {
         try
@@ -156,7 +166,7 @@ public sealed partial class AppDelegate
             status.Button!.PerformClick(this);
             await WaitFor(() => dashboard?.IsVisible == true && popover == null && samples.Current.Tick == 1);
             CheckScreens(1);
-            Check(status.Button!.Title.Trim() == "5/5", "status item observed the new C# sample");
+            await CheckBird(Mood.Waiting, "Waiting 8m");
             await Task.Delay(100);
             session.Navigate("");
             await Task.Delay(420);
@@ -199,7 +209,21 @@ public sealed partial class AppDelegate
             dashboard!.Close();
             await Task.Delay(100);
             CheckScreens(0);
+            session.Restart();
+            await CheckBird(Mood.Working, "");
+            foreach (var (mood, text) in new[] { (Mood.Waiting, "Waiting 8m"), (Mood.Failed, "Peerless failed"), (Mood.Failed, "Peerless failed"),
+                (Mood.Offline, ""), (Mood.Failed, "Peerless failed") })
+            {
+                session.Advance();
+                await CheckBird(mood, text);
+            }
+            session.SeeChange(session.Attention.Items.Single(r => r.Section == "Failed").Key);
+            await CheckBird(Mood.Waiting, "Waiting 8m");
+            new BirdItem(status.Button!).OnNext(new(Mood.Quiet, "", "QueueCanary. Nothing needs you"));
+            Check(status.Button!.Image is { Template: true }, "Quiet bird follows the menu bar");
+            Console.WriteLine("PASS bird states");
             statusSubscription!.Dispose();
+            commandSubscription!.Dispose();
             Check(((CountedState)samples).Active == 0, "no remaining observers");
             Console.WriteLine("PASS 50 cycles and subscription teardown");
             Console.WriteLine("PASS QueueCanary host");

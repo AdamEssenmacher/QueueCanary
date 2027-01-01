@@ -132,6 +132,7 @@ internal static partial class ProfileFixtures
         await MissedRuns();
         await ListedRuns();
         await LimitedLists();
+        await BirdSessions();
         Console.WriteLine("PASS profile migration, account switching, delayed history, stable selection and empty inventory");
     }
 

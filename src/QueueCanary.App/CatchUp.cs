@@ -21,6 +21,8 @@ public sealed partial class MonitorSession
     private readonly Dictionary<string, int> firstReads = [];
     private readonly Dictionary<long, RunnerWait> unsavedWaits = [];
     private readonly HashSet<long> measured = [];
+    // Waits from the last seven days, which say what is usual.
+    private readonly Dictionary<long, RunnerWait> recentWaits = [];
     private CancellationTokenSource? catching;
     private int resumedAt;
     public Task PendingCatchUp { get; private set; } = Task.CompletedTask;
@@ -193,9 +195,10 @@ public sealed partial class MonitorSession
 
     private void Measure(Job job)
     {
-        if (storage == null || RunnerWait.From(job) is not { } wait || wait.Started <= clearedAt ||
+        if (RunnerWait.From(job) is not { } wait || wait.Started <= clearedAt ||
             wait.Started < Now - HistoryAnalysis.Retention || !measured.Add(wait.JobId)) return;
-        unsavedWaits[wait.JobId] = wait;
+        recentWaits[wait.JobId] = wait;
+        if (storage != null) unsavedWaits[wait.JobId] = wait;
     }
 
     private RunnerWait[] TakeWaits()

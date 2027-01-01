@@ -33,14 +33,25 @@ public static class Replay
             _ => ("push", "Refresh Maps and Places bindings", 0)
         };
         return new Workflow(job.RunId, job.Attempt, job.Run, job.Workflow, job.Branch,
-            done ? "completed" : "in_progress", done ? "success" : "")
+            done ? "completed" : "in_progress", !done ? "" : g.Any(j => j.Conclusion == "failure") ? "failure" : "success")
         {
+            Created = g.Min(j => j.Since), Finished = done ? g.Max(j => j.End ?? 0) : 0,
             Origin = new(trigger, title, "demo", $"{job.Project.Owner}/{job.Project.Id}", Owner, number)
         };
     });
 
+    /// Recent work that makes the demo's waits and estimates possible.
+    internal static readonly PastWork Past = new(
+        Enumerable.Range(0, PastWork.EnoughWaits).Select(i => new RunnerWait(Owner, i, "OAHU", RunnerWait.Mac, 0, i < 17 ? 180 : 494)),
+        Enumerable.Range(0, PastWork.EnoughRuns).SelectMany(_ => new[] { (Plugin, "CI", "pull_request", 840), (Other, "Release", "schedule", 560) })
+            .Select(x => (x.Item1, new Workflow(0, 1, 0, x.Item2, "", "completed", "success")
+                { Created = 1, Finished = 1 + x.Item4, Origin = new(x.Item3) }, Array.Empty<Job>()))
+        .Concat(Jobs(0, false).Where(j => j.Project == Oahu).SelectMany(job => Enumerable.Range(0, PastWork.EnoughRuns)
+            .Select(_ => (Oahu, new Workflow(0, 1, 0, job.Workflow, job.Branch, "completed"),
+                new[] { job with { Conclusion = "success", StartedAt = 0, End = job.Runner == Runner.Mac ? 960 : 780 } })))));
+
     public static IEnumerable<Job> At(int second, bool stress = false) =>
-        Jobs(second, stress).Select(j => j with { RunId = j.Run });
+        Jobs(second, stress).Select(j => j with { RunId = j.Run, StartedAt = j.Status == JobStatus.Running ? j.Since : j.StartedAt });
 
     private static IEnumerable<Job> Jobs(int second, bool stress)
     {
@@ -71,7 +82,7 @@ public static class Replay
 
         yield return new("peer", Peerless, "Mobile preview candidate", "Preview", "main", 321, 2,
             Runner.Mac, "xcode-27", second < 30 ? JobStatus.Running : JobStatus.Completed,
-            -296, second < 30 ? null : 30);
+            -296, second < 30 ? null : 30, Conclusion: second < 30 ? "" : "failure", StartedAt: -296);
 
         foreach (var api in new[] { "Maps", "Places" })
             yield return new(api, Google, $"{api} validation", "Validate bindings", "main", 702, 1,

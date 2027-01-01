@@ -29,6 +29,12 @@ public sealed record Change(string Id, Repository Project, string Title, string 
     bool Mine, ChangeStatus Status, bool Active, int Running, int Queued, long[] Runs)
 {
     public string Name => PullRequest > 0 ? $"#{PullRequest}" : Branch;
+    /// The newest commit's runs that decide the result. Older commits never delay or change it.
+    public Workflow[] Deciding { get; init; } = [];
+    /// The branch this came from, unless it was started by hand or on a schedule.
+    public string Line { get; init; } = "";
+    /// Nothing that decides the result is still queued or running. A run held for approval doesn't delay it.
+    public bool Finished { get; init; } = true;
 
     /// Sort runs into changes, keeping only the latest attempt of each run.
     public static IEnumerable<IGrouping<string, Workflow>> Sort(IEnumerable<Workflow> runs)
@@ -59,6 +65,7 @@ public sealed record Change(string Id, Repository Project, string Title, string 
                 var all = ordered.SelectMany(r => byRun[(r.Id, r.Attempt)]).ToArray();
                 // Whoever started the commit's work owns it. Someone else can trigger more later.
                 var starter = current[^1];
+                var deciding = Decide(current);
                 // A push title is its commit message. Prefer the pull request's own title.
                 var named = ordered.FirstOrDefault(IsPull) ?? newest;
                 return new Change($"{project.Owner}/{project.Id}/{group.Key}", project,
@@ -67,9 +74,15 @@ public sealed record Change(string Id, Repository Project, string Title, string 
                     // GitHub attributes a schedule to whoever last edited it.
                     starter.Origin.Event != "schedule" &&
                         string.Equals(starter.Origin.Actor, login, StringComparison.OrdinalIgnoreCase),
-                    Outcome(Deciding(current), byRun), ordered.Any(r => r.Active),
+                    Outcome(deciding, byRun), ordered.Any(r => r.Active),
                     all.Count(j => j.Status == JobStatus.Running), all.Count(j => j.Status == JobStatus.Queued),
-                    ordered.Select(r => r.Id).ToArray());
+                    ordered.Select(r => r.Id).ToArray())
+                {
+                    Deciding = deciding,
+                    Finished = deciding.All(r => !r.Active || r.Status == "waiting" && !byRun[(r.Id, r.Attempt)]
+                        .Any(j => j.Status is not (JobStatus.Waiting or JobStatus.Completed))),
+                    Line = IsPull(newest) || IsPush(newest) ? Head(newest) : ""
+                };
             })
             .OrderBy(c => c.Status).ThenByDescending(c => c.Runs[0]).ToArray();
     }
@@ -77,7 +90,7 @@ public sealed record Change(string Id, Repository Project, string Title, string 
     // The same workflow can run again on a commit, for example after reopening a pull request.
     // Its latest run decides, unless that run was skipped and an earlier one was not.
     // Push and pull request runs both count, unless the later one replaced a cancelled one.
-    private static Workflow[] Deciding(Workflow[] newestFirst) =>
+    private static Workflow[] Decide(Workflow[] newestFirst) =>
         newestFirst.GroupBy(r => (r.WorkflowId, r.Name, r.Origin.Event))
             .Select(g => g.FirstOrDefault(r => r.Active || r.Conclusion != "skipped") ?? g.First())
             .Where(r => r.Conclusion != "cancelled" || !newestFirst.Any(later => later.Id > r.Id &&
@@ -89,7 +102,7 @@ public sealed record Change(string Id, Repository Project, string Title, string 
 
     // The source repository keeps equal branch names in different forks apart.
     // A deleted fork has no source, so fall back to its author.
-    private static string Head(Workflow run) =>
+    internal static string Head(Workflow run) =>
         $"{(run.Origin.Source.Length > 0 ? run.Origin.Source : "@" + run.Origin.Actor)}:{run.Branch}";
 
     private static ChangeStatus Outcome(Workflow[] runs, ILookup<(long, int), Job> jobs)

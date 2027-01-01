@@ -36,6 +36,13 @@ for (int second = 0; second < 60; second++)
     var row = jobs.Single(j => j.Key == selected.Key);
     Check(row.Status == (second < 30 ? "Queued" : "Running"), "Selected job transitions");
     Check((jobs.IndexOf(row) == 0) == (second < 30), "Selected job moves");
+    var expectedMood = second < 15 ? Mood.Working : second < 30 ? Mood.Waiting : second is >= 50 and < 57 ? Mood.Offline : Mood.Failed;
+    Check(session.Bird.Current.Mood == expectedMood, $"Bird at {second}s");
+    Check(session.Bird.Current.Text == expectedMood switch { Mood.Waiting => "Waiting 8m", Mood.Failed => "Peerless failed", _ => "" }, "Bird text");
+    var attention = session.Attention.Items.Single(r => r.Key == oahu.Key);
+    Check(second is < 15 or >= 50 and < 57 || attention.Reason.Contains("All 5 are busy: "), "Say what holds the Macs");
+    var google = session.Jobs.Items.Where(j => j.Project == Replay.Google.Name).ToArray();
+    if (second is < 50) Check(session.Attention.Items.Single(r => r.Key == google[0].ChangeKey).Time == $"{(second + 254) / 60}m", $"Times move between events at {second}s");
     session.Pulse();
 }
 Check(session.Sample.Current with { Tick = 0 } == initial, "Loop");
@@ -60,6 +67,7 @@ Console.WriteLine("PASS 60-second replay, owner isolation, stable keys, stale re
 // Sessions belong to one thread, as in the app.
 UiThread.Run(ActionsFixtures.Run);
 UiThread.Run(ChangeFixtures.Run);
+GlanceFixtures.Run();
 UiThread.Run(OwnerFixtures.Run);
 UiThread.Run(ProfileFixtures.Run);
 HistoryFixtures.Run();

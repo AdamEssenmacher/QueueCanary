@@ -1,6 +1,6 @@
 # QueueCanary design
 
-**Proposal · 30 December 2026 · Step 1 of the build order is implemented**
+**Proposal · 30 December 2026 · Steps 1 to 3 of the build order are implemented**
 
 QueueCanary should answer one question from the menu bar: **what's happening with my changes, and what's in the way?**
 
@@ -55,7 +55,7 @@ The menu bar icon stays quiet unless the user might want to act.
 
 | Situation | Bird | Notification | Clears when |
 |---|---|---|---|
-| My change failed | Red, "Peerless failed" | Once, when the change finishes | I open it, re-run it or push to the same branch again |
+| My change failed | Red, "Peerless failed" | Once, when the change finishes | I open it here or on GitHub, re-run it or push to the same branch again |
 | My job is queued for a runner longer than usual | Orange, "Waiting 8m" | Once per change | The job starts or is cancelled |
 | My work is running or in a normal line | Blue dot | None | It finishes |
 | My change passed | No color | Only after choosing "Tell me when it's done" | Not applicable |
@@ -74,6 +74,30 @@ The menu bar icon stays quiet unless the user might want to act.
 - Failure and long-wait notifications are on by default. macOS asks for permission the first time there is something to send.
 - Color is never the only signal. Each state also has its own icon shape and a VoiceOver label.
 
+**When a change is finished**
+
+- Only the workflows that ran for its newest commit decide. An older commit's run doesn't delay the result.
+- A run held only for approval counts as finished, because it could stay that way for days. The change stays under Waiting unless another workflow failed.
+- The bird turns red once a check sees the change finished at least 30 seconds after it ended. That leaves time for a follow-up workflow to start, and works the same after a restart. The popover shows the failure right away.
+
+**What counts as failed**
+
+| GitHub's result | Shown as |
+|---|---|
+| `failure`, `timed_out`, `startup_failure` | Failed |
+| `action_required` | Waiting, "Needs approval" |
+| `cancelled`, `stale` | Cancelled, in the folded line |
+| `success`, `neutral` | Passed, in the folded line |
+| `skipped` | Nothing |
+
+**When a failure leaves the popover**
+
+- Every workflow that failed has passed in a later run on the same branch, which fixes it.
+- Or each has failed again in a later run, so the newer change shows it instead.
+- Or a day has passed.
+
+**Repositories that aren't watched** are checked too rarely for alerts. Their changes appear in the popover but never turn the bird red or orange.
+
 The times and counts above are starting points. Review them after a week of real use.
 
 ## The popover
@@ -83,9 +107,9 @@ One row per change, sorted by what needs attention. This example uses invented c
 ```text
 WAITING
   Fix snapshot listener leak                    8m
-  Peerless #212 · 8 of 9 jobs done
+  Peerless #212 · 8 jobs done
     1 job needs a Mac. OAHU #1093 is using all 5.
-    A Mac usually frees up in about 6m
+    One usually frees up in about 6m.
     [Open on GitHub]  [Cancel OAHU run…]
 
 FAILED
@@ -94,18 +118,22 @@ FAILED
 
 RUNNING
   Package the Mac host                   ~14m left
-  OAHU #1093 · 4 of 11 jobs done
+  OAHU #1093 · 4 jobs done
 
 3 passed today · 4 from others
 --------------------------------------------------
 Macs  # # # # #  Full                7 of 20 total
 ```
 
-- A waiting row says what is in the way and offers the action next to it.
+- A waiting row says what is in the way and offers the action next to it. Until step 7, the only action is **Open on GitHub**.
+- A change is under Waiting when none of its jobs is running, or when a job has been queued for longer than usual. Otherwise it is under Running.
+- Rows count the jobs that are done and never give a total. GitHub creates some jobs only after others finish, so a total would grow. The count is left out when some jobs weren't loaded.
+- The folded line holds the user's changes that passed or were cancelled today, and other people's changes. Someone else's change gets its own row only while it holds a runner the user is waiting for.
 - A job held for approval says "Needs approval". A job held behind another run says "Waiting for an earlier run". Both appear under Waiting without a runner explanation or time estimate.
 - A failed job appears on its row immediately, even while the rest of the change is running.
-- Time estimates come from past runs of the same workflow. With too little history, the app shows none.
-- When coverage is incomplete, the explanation says "probably" or "can't tell".
+- Time estimates come from at least five past runs of the same workflow for the same event. Re-runs, runs that are already late and workflows with too little history show none.
+- "Probably" means some of the jobs holding the runners were last seen over 165 seconds ago. "Can't tell" means coverage is incomplete, the owner's limits are unknown or a runner looks free.
+- Self-hosted runners have no known limit, so the app says which changes are using them, or that it can't tell.
 - Clicking a change's title opens it in the window.
 
 ## The window
@@ -199,7 +227,7 @@ GitHub requires the `repo` scope for [both actions](https://docs.github.com/en/r
 
 ## Privacy
 
-Showing yesterday's change means saving more than usage counts. The local database holds change titles, branch names, commit IDs, job names and results. It has a place to record which alerts the user has seen, which steps 3 and 4 will use. It leaves out logs and credentials.
+Showing yesterday's change means saving more than usage counts. The local database holds change titles, branch names, commit IDs, job names and results. It has a place to record which alerts the user has seen, which the bird uses now and step 4 will use for notifications. It leaves out logs and credentials.
 
 - Keep the seven-day limit and the clear-history command.
 - Overwrite cleared and expired records in the database file.
@@ -220,7 +248,7 @@ Each step is its own pull request with offline replay coverage.
 | 6. Setup | Let the user choose repositories, limits and alerts. Live monitoring already follows the signed-in account. | A fresh account reaches a useful popover without editing code. |
 | 7. Cancel and re-run | Add the first write requests. | Tests prove nothing is sent without permission and confirmation. |
 
-**Where the code stands.** Step 1 groups runs into changes and shows them in a Change column in the current job table. Step 2 saves finished runs, their jobs, queue waits and alert records for seven days, and restores them after a restart. It lists runs that finished while the app wasn't watching, and loads jobs for the failures among them. Each watched repository has a starting time, so older failures aren't news. Waits use GitHub's own times and are saved by runner type. Changes are rebuilt from saved runs, so one set of grouping rules applies. The GitHub client only supports reads, so step 7 needs a separate write path.
+**Where the code stands.** Step 1 groups runs into changes and shows them in a Change column in the current job table. Step 2 saves finished runs, their jobs, queue waits and alert records for seven days, and restores them after a restart. It lists runs that finished while the app wasn't watching, and loads jobs for the failures among them. Each watched repository has a starting time, so older failures aren't news. Waits use GitHub's own times and are saved by runner type. Changes are rebuilt from saved runs, so one set of grouping rules applies. Step 3 puts the bird and popover rules in shared C#, so every platform can show the same rows and states. Failures the user has opened are saved as seen. Clicking a change's title lists its jobs in the current table until step 5 builds the window. The GitHub client only supports reads, so step 7 needs a separate write path.
 
 ## Open questions
 

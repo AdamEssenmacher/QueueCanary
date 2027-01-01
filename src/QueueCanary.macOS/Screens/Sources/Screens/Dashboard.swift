@@ -51,6 +51,9 @@ struct Dashboard: View {
     @State private var diagnostics = false
     @State private var settings = false
     @State private var selection: JobRow.ID?
+    // One change's jobs, after opening it from the popover.
+    @State private var change: String?
+    private static let changePrefix = "@change/"
     @State private var sortOrder: [KeyPathComparator<TableSlot>] = []
 
     init(model: Monitor) {
@@ -59,7 +62,9 @@ struct Dashboard: View {
         self.routes = routes
         let target = model.destination.repository
         let route = model.connection.live ? routes.resolve(target) : target
-        let repository = ["@find", "@diagnostics", "@settings"].contains(route) ? "" : route
+        let opened = route.hasPrefix(Self.changePrefix)
+        _change = State(initialValue: opened ? String(route.dropFirst(Self.changePrefix.count)) : nil)
+        let repository = opened || ["@find", "@diagnostics", "@settings"].contains(route) ? "" : route
         let startHistory = model.connection.live && ProcessInfo.processInfo.arguments.contains("--history")
         _scope = State(initialValue: startHistory && repository.isEmpty ? "@history" : repository)
         _contributor = State(initialValue: model.connection.live && model.projects.contains {
@@ -74,6 +79,7 @@ struct Dashboard: View {
     private var sample: Snapshot { model.sample }
     private var selectedProject: ProjectRow? { model.projects.first { $0.key == scope } }
     private var title: String {
+        if let change { return model.changes.first { $0.key == change }?.title ?? "Change" }
         if scope == "@other" { return "Other repositories" }
         guard let scope, !scope.isEmpty else { return "All jobs" }
         if scope.hasPrefix(ActivityScope.prefix) { return String(scope.dropFirst(ActivityScope.prefix.count)) }
@@ -88,6 +94,7 @@ struct Dashboard: View {
 
     private var rows: [JobRow] {
         let filtered = model.jobs.filter { job in
+            if let change, job.changeKey != change { return false }
             let included = routes.includes(scope, repository: job.repository, status: job.status)
             if !query.isEmpty && ![job.name, job.workflow, job.project, job.branch, job.labels, job.result, job.changeName, job.changeTitle]
                 .contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return false }
@@ -127,6 +134,7 @@ struct Dashboard: View {
             else { selection = nil }
         }
         .onChange(of: scope) { _, selected in
+            if selected != "" { change = nil }
             guard selected != "@history" else { return }
             if let project = model.projects.first(where: { $0.key == selected }) {
                 contributor = live && project.owner != sample.owner
@@ -155,6 +163,12 @@ struct Dashboard: View {
             default: break
             }
             query = ""
+            change = nil
+            if target.repository.hasPrefix(Self.changePrefix) {
+                (scope, runner, selection) = ("", "All runners", nil)
+                change = String(target.repository.dropFirst(Self.changePrefix.count))
+                return
+            }
             let next = live ? routes.resolve(target.repository) : target.repository
             scope = next
             if next == "@other" || model.projects.contains(where: { $0.key == next && !$0.watched }) { othersExpanded = true }
@@ -218,6 +232,10 @@ struct Dashboard: View {
             HStack {
                 Text(title).font(.title3.bold()).lineLimit(1)
                 Text("\(rows.count)").foregroundStyle(.secondary).monospacedDigit()
+                if change != nil {
+                    Button("Show all jobs", systemImage: "xmark.circle.fill") { change = nil }
+                        .buttonStyle(.plain).labelStyle(.iconOnly).foregroundStyle(.secondary).help("Show all jobs")
+                }
                 Spacer()
                 HStack(spacing: 4) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
@@ -231,7 +249,7 @@ struct Dashboard: View {
                     .help("Search jobs, changes, repositories, workflows, branches, runners and results (⌘F)")
                 Picker("Runner", selection: $runner) {
                     ForEach(["All runners", "macOS", "Hosted", "Self-hosted"], id: \.self) { Text($0) }
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 310)
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
             }.padding(.horizontal, 20).padding(.vertical, 10)
             if let project = selectedProject, project.owner != sample.owner {
                 Text("\(project.owner) · Partial coverage. Other jobs may be using this owner’s capacity.")
@@ -382,7 +400,12 @@ struct Dashboard: View {
         .tableStyle(.inset(alternatesRowBackgrounds: true))
         .overlay {
             if rows.isEmpty {
-                if !query.isEmpty || runner != "All runners" {
+                if change != nil && query.isEmpty && runner == "All runners" {
+                    VStack {
+                        Label("No jobs loaded for this change", systemImage: "tray").font(.headline)
+                        Button("Show all jobs") { change = nil }
+                    }
+                } else if !query.isEmpty || runner != "All runners" {
                     VStack {
                         Label("No matching jobs", systemImage: "magnifyingglass").font(.headline)
                         Button("Clear filters") { query = ""; runner = "All runners" }
