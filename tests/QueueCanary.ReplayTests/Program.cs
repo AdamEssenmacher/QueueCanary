@@ -72,6 +72,9 @@ GlanceRandom.Run();
 UiThread.Run(OwnerFixtures.Run);
 UiThread.Run(ProfileFixtures.Run);
 HistoryFixtures.Run();
+// Fixtures added since mark themselves with [ReplayFixture]; see ReplayFixture.cs. They are offline, so they run before any live read.
+ReplayFixtures.RunAll();
+Check(FixtureDiscovery.Runs == 1, "Fixture discovery ran the sample fixture once");
 if (args.Contains("--live"))
 {
     var api = new GitHubCli();
@@ -95,3 +98,4 @@ if (args.Contains("--live"))
     Check(result.All(p => p.Jobs.All(j => j.Url.StartsWith("https://github.com/"))), "GitHub job links");
     Console.WriteLine("PASS live GitHub CLI reads");
 }
+Console.WriteLine("PASS QueueCanary replay");
