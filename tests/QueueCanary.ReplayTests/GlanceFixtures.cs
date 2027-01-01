@@ -134,6 +134,11 @@ internal static class GlanceFixtures
             ?.Failures is [(1, 2)], "A newer failure that has expired replaces nothing");
         Check(Row(See([Run(2, result: "timed_out", commit: "b"), Run(3, result: "failure", trigger: "workflow_dispatch", pull: 0), Run(4, result: "success", trigger: "push", commit: "b")]))
             ?.Failures is [(2, 1)], "A newer failure that was fixed replaces nothing");
+        var pushed = See([Run(1, result: "failure", commit: "a"), Run(2, commit: "b", actor: "someone")], Task(2, JobStatus.Running));
+        Check(pushed is { Bird.Mood: Mood.Working, Folded: "" } && pushed.Rows.Single() is { Mine: true, Section: GlanceSection.Running },
+            "Someone else's push keeps my pull request in view");
+        Check(See([Run(1, result: "failure", commit: "a"), Run(2, result: "failure", commit: "b", actor: "someone")]) is { Bird.Mood: Mood.Failed } both &&
+            Row(both)?.Failures is [(2, 1)], "And their failed commit fails my pull request");
         Check(See([Run(1, attempt: 2)], Task(1, JobStatus.Running)).Rows.Single().Section == GlanceSection.Running, "A rerun takes it back to running");
         Check(See([Run(1, result: "failure", ended: Day + 1)]) is { Bird.Mood: Mood.Quiet, Rows.Length: 0 }, "A day later it is gone");
         Check(See([Run(1, result: "failure"), Run(2, result: "success", name: "Lint", commit: "c1")],

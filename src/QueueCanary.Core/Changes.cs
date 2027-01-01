@@ -63,18 +63,18 @@ public sealed record Change(string Id, Repository Project, string Title, string 
                 var newest = ordered[0];
                 var current = ordered.Where(r => r.Origin.Commit == newest.Origin.Commit).ToArray();
                 var all = ordered.SelectMany(r => byRun[(r.Id, r.Attempt)]).ToArray();
-                // Whoever started the commit's work owns it. Someone else can trigger more later.
-                var starter = current[^1];
+                // Whoever started a commit's work owns it, and someone else can trigger more later. A pull request
+                // stays the user's once they have started any commit in it, so nobody's push takes it away.
+                // GitHub attributes a schedule to whoever last edited it.
+                bool mine = ordered.GroupBy(r => r.Origin.Commit).Select(commit => commit.Last()).Any(first =>
+                    first.Origin.Event != "schedule" && string.Equals(first.Origin.Actor, login, StringComparison.OrdinalIgnoreCase));
                 var deciding = Decide(current);
                 // A push title is its commit message. Prefer the pull request's own title.
                 var named = ordered.FirstOrDefault(IsPull) ?? newest;
                 return new Change($"{project.Owner}/{project.Id}/{group.Key}", project,
                     named.Origin.Title.Length > 0 ? named.Origin.Title : named.Name, newest.Branch,
                     ordered.Select(r => r.Origin.PullRequest).FirstOrDefault(n => n > 0),
-                    // GitHub attributes a schedule to whoever last edited it.
-                    starter.Origin.Event != "schedule" &&
-                        string.Equals(starter.Origin.Actor, login, StringComparison.OrdinalIgnoreCase),
-                    Outcome(deciding, byRun), ordered.Any(r => r.Active),
+                    mine, Outcome(deciding, byRun), ordered.Any(r => r.Active),
                     all.Count(j => j.Status == JobStatus.Running), all.Count(j => j.Status == JobStatus.Queued),
                     ordered.Select(r => r.Id).ToArray())
                 {
