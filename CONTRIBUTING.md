@@ -18,7 +18,7 @@ CONFIGURATION=Release ./scripts/mac.sh smoke
 
 The test briefly presents real windows. It checks selection during a 100-job replay, popover and dashboard lifetimes, and reopening. To explore the app interactively, quit any running copy and run `./scripts/mac.sh run`.
 
-A new replay fixture is a static class in `tests/QueueCanary.ReplayTests` marked `[ReplayFixture]`, with `public static void Run()`. The replay finds marked classes and runs them in ordinal name order after its own checks, so a new fixture adds a file and edits no shared one. `Run` throws `InvalidOperationException` with the failed check's description and prints one `PASS` line at its end. The replay's last line is `PASS QueueCanary replay`.
+A new replay fixture is a static class in `tests/QueueCanary.ReplayTests` marked `[ReplayFixture]`, with `public static void Run()`. The replay finds marked classes and runs them in ordinal name order after its own checks, so a new fixture adds a file and edits no shared one. `Run` throws `InvalidOperationException` with the failed check's description and prints one `PASS` line at its end. `Run` is not `async`: the replay refuses `async void Run()` and `Task Run()`, because a failure after the first `await` would be lost. A fixture that awaits or owns a session writes `public static void Run() => UiThread.Run(Body);` with `static async Task Body()`. The replay's last line is `PASS QueueCanary replay`.
 
 Both CI jobs run offline fixtures. Building downloads the SDK, packages and pinned OAHU source. Tests need no personal access token, account login or live workflow data. Never include credentials, local databases, private repository names or unredacted live screenshots in a contribution.
 
@@ -39,4 +39,4 @@ Work that is too large for one review is split into a stack. The [end-state spec
 - The bottom pull request targets `main`. Every other one targets the branch below it, so its diff holds only its own change. Steps 1 and 3 above say "`main`"; for a stacked pull request, read "the branch below".
 - Branches in a stack are named `claude/<name>`. CI runs for a pull request whose base matches `claude/**`.
 - A stacked pull request gets the Linux replay only. If it touches the app, the shared code, `build/`, `scripts/` or the Mac host, run `CONFIGURATION=Release ./scripts/mac.sh smoke` on a Mac and state the result in the pull request.
-- When the pull request below merges and this one is retargeted to `main`, CI does not start again by itself. Push a commit or start a manual run of **QueueCanary CI** to get the Mac job.
+- When the pull request below merges and this one is retargeted to `main`, CI does not start again by itself. Its last run still shows the macOS job as skipped, and GitHub counts a skipped job as passing. A skipped macOS job is not a result: do not merge into `main` until it has run. Push a commit or start a manual run of **QueueCanary CI** to get the Mac job.
