@@ -53,8 +53,12 @@ internal static class GlanceFixtures
     {
         Workflow running = Run(1), failed = Run(2, result: "failure", branch: "bad", pull: 8);
         Job active = Task(1, JobStatus.Running), stuck = Task(1, JobStatus.Queued, 700);
-        void Expect(Mood mood, string text, Glance seen) =>
+        var covered = new HashSet<Mood>();
+        void Expect(Mood mood, string text, Glance seen)
+        {
             Check(seen.Bird.Mood == mood && seen.Bird.Text == text && seen.Bird.Label.StartsWith("QueueCanary. "), $"{mood}: {seen.Bird}");
+            covered.Add(mood);
+        }
 
         Expect(Mood.Quiet, "", See([]));
         Expect(Mood.Quiet, "", See([Run(1, result: "success")]));
@@ -69,7 +73,8 @@ internal static class GlanceFixtures
         Expect(Mood.Offline, "", See([Source(Home, [running, failed], [stuck], false)], offline: "Can't reach GitHub"));
         foreach (string actor in new[] { "someone", "dependabot[bot]" })
             Expect(Mood.Quiet, "", See([Run(1, actor: actor), Run(2, result: "failure", actor: actor, branch: "b", pull: 8)], stuck));
-        Check(Enum.GetValues<Mood>().Length == 5, "Cover every state");
+        // The glance can't report NeedsYou until it has a Needs you section. The change that adds one adds its case here.
+        Check(Enum.GetValues<Mood>().Except(covered).SequenceEqual([Mood.NeedsYou]), "Cover every state the glance reports");
     }
 
     private static void LongWaits()
