@@ -96,6 +96,8 @@ The menu bar icon stays quiet unless the user might want to act.
 - Or each has failed again in a later change of the user's, which shows it instead. Someone else's failure or push never hides the user's.
 - Or a day has passed.
 
+In the last two cases the change moves to Waiting while one of its workflows is still held for approval.
+
 **Repositories that aren't watched** are checked too rarely for alerts. Their changes appear in the popover but never turn the bird red or orange.
 
 The times and counts above are starting points. Review them after a week of real use.

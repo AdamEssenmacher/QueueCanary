@@ -124,6 +124,16 @@ internal static class GlanceFixtures
             Check(Row(See([failed, Run(2, result: result, trigger: "push", branch: "main")])) != null, $"A {result} run fixes nothing");
         var worse = See([failed, Run(2, result: "failure", trigger: "push", branch: "main")]);
         Check(worse.Bird.Text == "Peerless failed" && Row(worse)!.Failures is [(2, 1)], "If the new push fails too, only it is listed");
+        var pending = See([Run(1, result: "failure", trigger: "push", branch: "main", commit: "b"), Run(2, "waiting", trigger: "push", branch: "main", commit: "b", name: "Deploy"),
+            Run(3, result: "failure", trigger: "push", branch: "main", commit: "c")], Task(2, JobStatus.Waiting));
+        Check(pending.Rows.Select(r => r.Section).SequenceEqual([GlanceSection.Waiting, GlanceSection.Failed]) &&
+            pending.Rows[0] is { Problem: "CI failed", Reason: "Needs approval." }, "A replaced failure stays while its change still needs approval");
+        var moved = See([Run(1, result: "failure", trigger: "workflow_dispatch", pull: 0), Run(2, result: "failure", commit: "b"), Run(3, commit: "c")], Task(3, JobStatus.Running));
+        Check(Row(moved)?.Failures is [(1, 1)], "A newer failure that is no longer shown replaces nothing");
+        Check(Row(See([Run(1, result: "failure", trigger: "push", branch: "main", attempt: 2), Run(2, result: "failure", trigger: "push", branch: "main", ended: Day + 1)]))
+            ?.Failures is [(1, 2)], "A newer failure that has expired replaces nothing");
+        Check(Row(See([Run(2, result: "timed_out", commit: "b"), Run(3, result: "failure", trigger: "workflow_dispatch", pull: 0), Run(4, result: "success", trigger: "push", commit: "b")]))
+            ?.Failures is [(2, 1)], "A newer failure that was fixed replaces nothing");
         Check(See([Run(1, attempt: 2)], Task(1, JobStatus.Running)).Rows.Single().Section == GlanceSection.Running, "A rerun takes it back to running");
         Check(See([Run(1, result: "failure", ended: Day + 1)]) is { Bird.Mood: Mood.Quiet, Rows.Length: 0 }, "A day later it is gone");
         Check(See([Run(1, result: "failure"), Run(2, result: "success", name: "Lint", commit: "c1")],

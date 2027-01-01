@@ -140,13 +140,15 @@ public sealed record Glance(Bird Bird, GlanceRow[] Rows, string Folded)
             bool held = change.Status == ChangeStatus.Waiting || change.Status == ChangeStatus.Failed && failures.Length == 0;
             if (change.Finished && !held)
             {
-                if (change.Status == ChangeStatus.Failed)
-                    return order < now - Day || Replaced(source, change) ? null
-                        : new(change.Id, GlanceSection.Failed, change.Title, Join(Place(change), problem), $"{Duration(now - order)} ago",
-                            "", "", "", FailedLink(change, failures, jobs), change.Status, true) { Failures = failures };
-                return change.Status == ChangeStatus.Skipped || order < input.Today ? null
-                    : new(change.Id, GlanceSection.Folded, change.Title, Join(Place(change), change.Status == ChangeStatus.Passed ? "" : Word(change.Status)),
-                        $"{Duration(now - order)} ago", "", "", "", Link(change), change.Status, true);
+                if (change.Status != ChangeStatus.Failed)
+                    return change.Status == ChangeStatus.Skipped || order < input.Today ? null
+                        : new(change.Id, GlanceSection.Folded, change.Title, Join(Place(change), change.Status == ChangeStatus.Passed ? "" : Word(change.Status)),
+                            $"{Duration(now - order)} ago", "", "", "", Link(change), change.Status, true);
+                if (order >= now - Day && !Replaced(source, change))
+                    return new(change.Id, GlanceSection.Failed, change.Title, Join(Place(change), problem), $"{Duration(now - order)} ago",
+                        "", "", "", FailedLink(change, failures, jobs), change.Status, true) { Failures = failures };
+                // An old or replaced failure still shows while another of its runs is held for approval.
+                if (!change.Deciding.Any(r => r.Active)) return null;
             }
 
             // GitHub reports a run that needs approval before it starts as already completed.
@@ -237,14 +239,19 @@ public sealed record Glance(Bird Bird, GlanceRow[] Rows, string Folded)
             !source.Changes.Any(c => c.Mine && c.Line.Length > 0 && c.Line == change.Line && c.Runs[0] > change.Runs[0]);
 
         // Every workflow that failed has finished again since, on the same branch. If it passed, the change is
-        // fixed, whoever pushed. If it failed in another of the user's changes, that failure has its own row.
-        private bool Replaced(GlanceSource source, Change change)
-        {
-            var own = change.Runs.ToHashSet();
-            return change.Deciding.Where(r => r.Failed).All(f => source.Runs.Any(r => r.Id > f.Id && !own.Contains(r.Id) &&
-                (r.WorkflowId, r.Name) == (f.WorkflowId, f.Name) && Change.Head(r) == Change.Head(f) &&
-                (r.Failed && owners.GetValueOrDefault((change.Project, r.Id)) is { Mine: true } || !r.Active && r.Conclusion == "success")));
-        }
+        // fixed, whoever pushed. If it failed, it must still decide another of the user's changes, less than a day
+        // old and not fixed itself, so that the failure is still shown somewhere.
+        private bool Replaced(GlanceSource source, Change change) =>
+            change.Deciding.Where(r => r.Failed).All(failed => Later(source, failed, change).Any(r => Passed(r) ||
+                r.Failed && owners.GetValueOrDefault((change.Project, r.Id)) is { Mine: true } other && other.Deciding.Contains(r) &&
+                EndOf(other) >= now - Day && !Later(source, r, other).Any(Passed)));
+
+        // Later runs of the same workflow on the same branch, outside the change itself.
+        private static IEnumerable<Workflow> Later(GlanceSource source, Workflow run, Change change) =>
+            source.Runs.Where(r => r.Id > run.Id && !change.Runs.Contains(r.Id) &&
+                (r.WorkflowId, r.Name) == (run.WorkflowId, run.Name) && Change.Head(r) == Change.Head(run));
+
+        private static bool Passed(Workflow run) => run is { Active: false, Conclusion: "success" };
 
         private static int EndOf(Change change) => change.Deciding.Select(r => r.Finished).DefaultIfEmpty().Max();
 

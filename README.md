@@ -108,7 +108,7 @@ For Rider, run `./scripts/mac.sh prepare` once and open `QueueCanary.slnx`. Repe
 
 | Command | Purpose |
 |---|---|
-| `dotnet run --project tests/QueueCanary.ReplayTests` | Check every second of the replay, owner isolation, stable keys, stale samples, controls, GitHub API fixtures and temporary SQLite storage. |
+| `dotnet run --project tests/QueueCanary.ReplayTests` | Check every second of the replay, owner isolation, stable keys, stale samples, controls, GitHub API fixtures, temporary SQLite storage and 250,000 random mixes of runs against the popover's rules. |
 | `dotnet run --project tests/QueueCanary.ReplayTests -- --live` | Run the offline suite and read the active account’s initial repositories through GitHub CLI. This manual check ignores saved settings. |
 | `./scripts/mac.sh live-smoke` | Scan owned repositories, change the Mac reference to 8 in isolated preferences, check two live refreshes, exercise history filters with temporary storage and verify the timer in demo mode. |
 | `./scripts/mac.sh build` | Build and verify the local signature without launching. |

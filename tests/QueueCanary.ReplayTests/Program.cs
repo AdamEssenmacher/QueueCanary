@@ -68,6 +68,7 @@ Console.WriteLine("PASS 60-second replay, owner isolation, stable keys, stale re
 UiThread.Run(ActionsFixtures.Run);
 UiThread.Run(ChangeFixtures.Run);
 GlanceFixtures.Run();
+GlanceRandom.Run();
 UiThread.Run(OwnerFixtures.Run);
 UiThread.Run(ProfileFixtures.Run);
 HistoryFixtures.Run();
