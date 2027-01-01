@@ -1,8 +1,9 @@
 name: QueueCanary CI
 
 on:
+  # A stacked pull request targets the claude/ branch below it.
   pull_request:
-    branches: [main]
+    branches: [main, 'claude/**']
   workflow_dispatch:
 
 permissions:
@@ -26,7 +27,7 @@ jobs:
           submodules: true
           persist-credentials: false
 
-      # On pull_request, HEAD is the merge commit and its first parent is main.
+      # On pull_request, HEAD is the merge commit and its first parent is the base branch.
       # Default to running the Mac job if the comparison is unavailable.
       - name: Check whether the app or build inputs changed
         id: changes
@@ -43,12 +44,17 @@ jobs:
           global-json-file: global.json
 
       - name: Run offline Actions fixtures, replay and SQLite history tests
-        run: dotnet run --configuration Release --project tests/QueueCanary.ReplayTests
+        run: |
+          set -o pipefail
+          dotnet run --configuration Release --project tests/QueueCanary.ReplayTests | tee replay.log
+          grep -Fxq 'PASS QueueCanary replay' replay.log
 
   macos:
     name: macOS smoke
     needs: replay
-    if: needs.replay.outputs.native == 'true'
+    # The Mac runners are the owner's own machines. They serve pull requests into main and manual runs.
+    # A stacked pull request gets the Linux job only; its author runs the smoke test on a Mac.
+    if: needs.replay.outputs.native == 'true' && (github.event_name != 'pull_request' || github.base_ref == 'main')
     runs-on: xcode-27
     timeout-minutes: 35
     steps:
