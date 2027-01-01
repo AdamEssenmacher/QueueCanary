@@ -46,6 +46,8 @@ public sealed partial class MonitorSession
     }
 
     // It spends the same request budget as watched refreshes, so it waits for either pause.
+    // A pass already running stops as well. Its own limits end it without this.
+    private Action<int> StopsCatchUp(Action<int> pause) => until => { pause(until); StopCatchUp(); };
     private bool CatchUpPaused => Now < Math.Max(polling.WatchedUntil, polling.DiscoveryUntil);
 
     private bool CatchUpDue(string key) => Now >= catchUpAfter.GetValueOrDefault(key) &&
@@ -66,11 +68,11 @@ public sealed partial class MonitorSession
         foreach (string key in listing) catchUpAfter[key] = Now + CatchUpSoonSeconds;
         try
         {
-            await CheckBudget(account, token);
+            await CheckBudget(account, polling.PauseDiscovery, token);
             if (due.Length > 0)
             {
                 int began = Now, from = began - HistoryAnalysis.Retention;
-                var lists = await ReadVerified(account, () => ReadEach(due, p => feed.FinishedSinceAsync(p, from, token), token),
+                var lists = await ReadVerified(account, () => ReadEach(due, (p, t) => feed.FinishedSinceAsync(p, from, t), token),
                     polling.PauseDiscovery, token);
                 listing = [];
                 foreach (var (project, runs) in due.Zip(lists))
@@ -88,7 +90,7 @@ public sealed partial class MonitorSession
             }
             var failures = MissedFailures();
             if (failures.Length == 0 || CatchUpPaused) return;
-            var loaded = await ReadVerified(account, () => ReadEach(failures, f => feed.JobsAsync(f.Project, f.Run, token), token),
+            var loaded = await ReadVerified(account, () => ReadEach(failures, (f, t) => feed.JobsAsync(f.Project, f.Run, t), token),
                 polling.PauseDiscovery, token);
             foreach (var (failure, jobs) in failures.Zip(loaded))
             {
@@ -117,15 +119,15 @@ public sealed partial class MonitorSession
         }
     }
 
-    // One unreadable repository or run should not hold back the rest.
-    private static async Task<TResult?[]> ReadEach<T, TResult>(T[] items, Func<T, Task<TResult>> read, CancellationToken token)
+    // One unreadable repository or run should not hold back the rest. A rate limit or sign-out stops them all.
+    private static async Task<TResult?[]> ReadEach<T, TResult>(T[] items, Func<T, CancellationToken, Task<TResult>> read, CancellationToken token)
         where TResult : class
     {
         var results = new TResult?[items.Length];
         await Parallel.ForEachAsync(Enumerable.Range(0, items.Length),
-            new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = token }, async (i, _) =>
+            new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = token }, async (i, each) =>
             {
-                try { results[i] = await read(items[i]); }
+                try { results[i] = await read(items[i], each); }
                 catch (Exception e) when (e is not (OperationCanceledException or FeedException { SignInRequired: true }
                     or FeedException { Message: "Rate limited" })) { }
             });
@@ -158,17 +160,23 @@ public sealed partial class MonitorSession
     }
 
     // Save these when they change. Quitting before the next refresh must not lose them.
-    private async void SaveBaselines()
+    private async void SaveBaselines(Baseline? added = null)
     {
         if (storage is not { } store) return;
-        // Loading saves them once it knows the earlier ones.
-        if (!recalled) { Recall(); return; }
         string key = HistoryKey;
         var current = SavedBaselines();
+        bool all = recalled;
+        if (!all)
+        {
+            // Loading saves the full set once it knows the earlier ones. Quitting first would lose a new time.
+            Recall();
+            if (added == null) return;
+        }
         var next = storageWork.ContinueWith(_ =>
         {
             RetryClear(store, key);
-            store.Save(current);
+            if (all) store.Save(current);
+            else store.Save(added!);
         }, TaskScheduler.Default);
         storageWork = next;
         // The next write includes them if the disk is unavailable.

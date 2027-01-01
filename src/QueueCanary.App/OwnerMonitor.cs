@@ -112,15 +112,16 @@ public sealed partial class MonitorSession
         var token = operation.Token;
         var watched = samples.Select(s => s.Project).ToArray();
         string[] owners = Limits.IncludePublic && Contributor != "" ? [Login, Contributor] : [Login];
+        var pause = StopsCatchUp(polling.PauseDiscovery);
         try
         {
             foreach (var owner in owners)
             {
                 try
                 {
-                    await CheckBudget(account, token);
+                    await CheckBudget(account, pause, token);
                     var inventory = await ReadVerified(account,
-                        () => discovery.ListAsync(account.Login, owner, watched, token), polling.PauseDiscovery, token);
+                        () => discovery.ListAsync(account.Login, owner, watched, token), pause, token);
                     var prior = background.GetValueOrDefault(owner, []).ToDictionary(p => p.Project.Id,
                         StringComparer.OrdinalIgnoreCase);
                     var current = inventory.Select(p => prior.TryGetValue(p.Id, out var old) && p == old.Project
@@ -134,7 +135,7 @@ public sealed partial class MonitorSession
                     int processed = 0;
                     foreach (var indices in order.Chunk(8))
                     {
-                        if (processed > 0) await CheckBudget(account, token);
+                        if (processed > 0) await CheckBudget(account, pause, token);
                         var batch = indices.Select(i => current[i]).ToArray();
                         var result = await Task.Run(() => discovery.ReadBatchAsync(batch, token), token);
                         token.ThrowIfCancellationRequested();
@@ -153,7 +154,7 @@ public sealed partial class MonitorSession
                             }
                         }
                         bool limited = result.Any(s => s.Error == "Rate limited");
-                        await VerifyIdentity(account, token, limited ? polling.PauseDiscovery : null);
+                        await VerifyIdentity(account, token, limited ? pause : null);
                         for (int i = 0; i < indices.Length; i++) current[indices[i]] = result[i];
                         processed += result.Length;
                         Publish(false);
@@ -209,12 +210,12 @@ public sealed partial class MonitorSession
         }
     }
 
-    private async Task CheckBudget(GitHubAccount account, CancellationToken token)
+    private async Task CheckBudget(GitHubAccount account, Action<int> pause, CancellationToken token)
     {
-        var current = await ReadVerified(account, () => discovery.BudgetAsync(token), polling.PauseDiscovery, token);
+        var current = await ReadVerified(account, () => discovery.BudgetAsync(token), pause, token);
         polling.Budget = current;
         if (!current.Low) return;
-        polling.PauseDiscovery(Math.Max(Now + 60, current.Reset));
+        pause(Math.Max(Now + 60, current.Reset));
         throw new FeedException("API budget low");
     }
 

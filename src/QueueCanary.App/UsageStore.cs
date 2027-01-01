@@ -25,6 +25,8 @@ public interface IUsageStore
     void Mark(Alert alert);
     /// Replaces every saved baseline.
     void Save(Baseline[] baselines);
+    /// Saves one baseline and leaves the others alone.
+    void Save(Baseline baseline);
 }
 
 /// Local SQLite, partitioned by the authenticated profile and workflow owner.
@@ -116,6 +118,17 @@ public sealed partial class UsageStore(string path, string account) : IUsageStor
         using var tx = db.BeginTransaction();
         Save(db, tx, baselines);
         tx.Commit();
+    }
+
+    public void Save(Baseline baseline)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "INSERT OR REPLACE INTO baselines VALUES ($account,$repo,$at)";
+        cmd.Parameters.AddWithValue("$account", account);
+        cmd.Parameters.AddWithValue("$repo", baseline.Repository);
+        cmd.Parameters.AddWithValue("$at", baseline.At);
+        cmd.ExecuteNonQuery();
     }
 
     private void Save(SqliteConnection db, SqliteTransaction tx, Baseline[] baselines)

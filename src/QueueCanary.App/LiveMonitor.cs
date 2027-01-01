@@ -180,7 +180,7 @@ public sealed partial class MonitorSession
         StartHistorySegment();
         ReconcileInventory(project, watching);
         RebuildWatchlist(profile);
-        SaveBaselines();
+        SaveBaselines(watching ? new(BaselineKey(project), Now) : null);
         Publish(false);
         Refresh();
     }
@@ -227,7 +227,7 @@ public sealed partial class MonitorSession
             var prior = samples.Select(WithRechecks).ToArray();
             var result = await Task.Run(() => feed.ReadWatchedAsync(prior, token), token);
             bool limited = result.Any(s => s.Error == "Rate limited");
-            await VerifyIdentity(account, token, limited ? polling.PauseWatched : null);
+            await VerifyIdentity(account, token, limited ? StopsCatchUp(polling.PauseWatched) : null);
             MeasureRefresh(prior, result);
             samples = result;
             Remember();

@@ -149,6 +149,69 @@ internal static partial class ProfileFixtures
         Console.WriteLine("PASS listing missed runs spares watched refreshes from rereading them");
     });
 
+    // A limit found by anyone stops a list that is already running.
+    private static async Task LimitedLists()
+    {
+        foreach (string source in new[] { "watched", "background", "own" })
+            await WithDatabase(async path =>
+            {
+                var clock = new MemoryClock();
+                var api = new MemoryApi(clock) { Listed = true };
+                var settings = ProfileStore.InMemory();
+                settings.Save(settings.Load(Original)! with { Watched = ["oahu", "AdamE.Firestore.Peerless"] });
+                var session = new MonitorSession(settings, key => new UsageStore(path, key), source: api, timeProvider: clock);
+                api.Runs = [new(1, "missed", "failure", Updated: clock.Seconds - 60), new(2, "main", null)];
+                api.Hidden.Add(1);
+                string[] repositories = source == "own" ? ["/oahu/"] : ["/oahu/", "/AdamE.Firestore.Peerless/"];
+                var held = new TaskCompletionSource();
+                var asked = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
+                int searches = 0;
+                api.Hold = p =>
+                {
+                    if (!p.Contains("created=")) return null;
+                    Interlocked.Increment(ref searches);
+                    if (source == "own" && p.Contains("Peerless")) return Fail();
+                    return repositories.FirstOrDefault(p.Contains) is { } r && asked.TryAdd(r, true) ? held.Task : null;
+                    // Hit the limit only once the other repository's search is waiting.
+                    async Task Fail()
+                    {
+                        while (asked.IsEmpty) await Task.Delay(5);
+                        _ = Task.Delay(100).ContinueWith(_ => held.TrySetResult());
+                        throw new FeedException("Rate limited");
+                    }
+                };
+                session.SetLive(true);
+                for (int i = 0; i < 1000 && asked.Count < repositories.Length; i++) await Task.Delay(10);
+                Check(asked.Count == repositories.Length, "The lists are running");
+                if (source != "own")
+                {
+                    for (int i = 0; i < 1000 && (session.Connection.Current.Refreshing || session.Coverage.Current.Scanning); i++) await Task.Delay(10);
+                    int before = searches;
+                    if (source == "watched") api.WatchedFailure = "Rate limited"; else api.InventoryFailure = "Rate limited";
+                    clock.Advance(30);
+                    if (source == "watched") session.Refresh(true); else session.ScanOwners();
+                    for (int i = 0; i < 1000 && (session.Connection.Current.Refreshing || session.Coverage.Current.Scanning); i++) await Task.Delay(10);
+                    held.SetResult();
+                    await QuietSession(session);
+                    Check(searches == before, $"A {source} limit stops the lists already running");
+                }
+                else
+                {
+                    await QuietSession(session);
+                    Check(searches == 2, "One repository's limit stops the other's list");
+                }
+                Check(session.Changes.Items.All(c => c.Branch != "missed"), "An interrupted list adds nothing");
+
+                (api.Hold, api.WatchedFailure, api.InventoryFailure) = (null, null, null);
+                clock.Advance(source == "own" ? 601 : 301);
+                session.Refresh(true);
+                await QuietSession(session);
+                Check(session.Changes.Items.Any(c => c.Branch == "missed"), "List again after the pause");
+                session.Stop();
+            });
+        Console.WriteLine("PASS a rate limit stops missed-run lists that are already running");
+    }
+
     private static Task MissedRuns() => WithDatabase(async path =>
     {
         var clock = new MemoryClock();
@@ -511,6 +574,28 @@ internal static partial class ProfileFixtures
         session = await LoadSlowly(51, () => store.Clear(clock.Seconds));
         Check(Waits() == 0, "A clear found while loading also drops waits from before it");
         session.Stop();
+
+        // Quitting during a slow load keeps the starting time of a repository that was just added back.
+        store.Save([new("adamessenmacher/oahu", clock.Seconds - 330), new("adamessenmacher/adame.firestore.peerless", clock.Seconds - 330)]);
+        session = new MonitorSession(settings, _ => store, source: api, timeProvider: clock);
+        using (store.LoadGate = new(false))
+        {
+            session.SetLive(true);
+            for (int i = 0; i < 500 && session.Projects.Items.Count == 0; i++) await Task.Delay(10);
+            session.ToggleProject("oahu");
+            clock.Advance(20);
+            session.ToggleProject("oahu");
+            session.Stop();
+            // The app blocks its thread here, so nothing that needs the loaded records can run.
+            var saving = session.PendingHistory;
+            store.LoadGate.Set();
+            saving.Wait(TimeSpan.FromSeconds(10));
+            var times = store.Load(clock.Seconds).Baselines.ToDictionary(b => b.Repository, b => clock.Seconds - b.At);
+            Check(times["adamessenmacher/oahu"] == 0 && times["adamessenmacher/adame.firestore.peerless"] == 350,
+                "Quitting during a slow load keeps the new starting time and leaves the other alone");
+        }
+        store.LoadGate = null;
+        await QuietSession(session);
         Console.WriteLine("PASS runs missed while closed, asleep, offline or in a burst, and which failures are news");
     });
 }

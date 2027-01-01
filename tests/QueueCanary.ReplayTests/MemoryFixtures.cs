@@ -443,6 +443,7 @@ internal static partial class ProfileFixtures
         }
         public void Mark(Alert alert) => inner.Mark(alert);
         public void Save(Baseline[] baselines) => inner.Save(baselines);
+        public void Save(Baseline baseline) => inner.Save(baseline);
     }
 
     private sealed record ApiRun(long Id, string Branch, string? Conclusion, int Attempt = 1, int Pull = 0, int Updated = 0,
@@ -459,7 +460,7 @@ internal static partial class ProfileFixtures
         /// Whether listing a whole week finds anything. Off by default, so other cases cannot lean on it.
         public bool Listed;
         public int Lists, JobCreated = clock.Seconds - 300;
-        public string? ListFailure, WatchedFailure, OtherFailure;
+        public string? InventoryFailure, ListFailure, WatchedFailure, OtherFailure;
         public Action? BeforeList;
         public FeedException? LoginFailure;
         public int JobReads => paths.Count(p => p.Contains("/jobs?"));
@@ -485,6 +486,7 @@ internal static partial class ProfileFixtures
             if (path == "user" && LoginFailure is { } login) throw login;
             if (path == "user") return Json(new { login = Account.Login, id = Account.Id });
             if (path == "rate_limit") return Json(new { resources = new { core = new { remaining = 4000, limit = 5000, reset = 0 } } });
+            if (path.StartsWith("user/repos") && InventoryFailure is { } unlisted) throw new FeedException(unlisted);
             if (path.StartsWith("user/repos"))
                 return Json(Account == Original ? Array.Empty<object>() : new object[] { new { name = "a", owner = new { login = Account.Login } } });
             if (path.StartsWith("user")) return Json(Array.Empty<object>());
