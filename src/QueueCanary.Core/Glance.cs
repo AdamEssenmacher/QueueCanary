@@ -136,7 +136,9 @@ public sealed record Glance(Bird Bird, GlanceRow[] Rows, string Folded)
             var jobs = JobsOf(source, change);
             var failures = Failures(source, change, jobs, out string problem);
             string done = Done(change, jobs);
-            if (change.Finished && change.Status != ChangeStatus.Waiting)
+            // A failed job in a run that is held for approval isn't a result yet, so that change keeps waiting.
+            bool held = change.Status == ChangeStatus.Waiting || change.Status == ChangeStatus.Failed && failures.Length == 0;
+            if (change.Finished && !held)
             {
                 if (change.Status == ChangeStatus.Failed)
                     return order < now - Day || Replaced(source, change) ? null
@@ -231,17 +233,17 @@ public sealed record Glance(Bird Bird, GlanceRow[] Rows, string Folded)
         private bool IsNews(GlanceSource source, Change change, GlanceRow row) =>
             row.Section == GlanceSection.Failed && source.Observed - EndOf(change) >= Settle &&
             row.Failures.Any(f => input.Unseen(f.Run)) &&
-            // Pushing again means the user has moved on.
-            !source.Changes.Any(c => c.Line.Length > 0 && c.Line == change.Line && c.Runs[0] > change.Runs[0]);
+            // Pushing again means the user has moved on. Someone else's push doesn't.
+            !source.Changes.Any(c => c.Mine && c.Line.Length > 0 && c.Line == change.Line && c.Runs[0] > change.Runs[0]);
 
         // Every workflow that failed has finished again since, on the same branch. If it passed, the change is
-        // fixed. If it failed, that newer failure has its own row.
-        private static bool Replaced(GlanceSource source, Change change)
+        // fixed, whoever pushed. If it failed in another of the user's changes, that failure has its own row.
+        private bool Replaced(GlanceSource source, Change change)
         {
             var own = change.Runs.ToHashSet();
             return change.Deciding.Where(r => r.Failed).All(f => source.Runs.Any(r => r.Id > f.Id && !own.Contains(r.Id) &&
                 (r.WorkflowId, r.Name) == (f.WorkflowId, f.Name) && Change.Head(r) == Change.Head(f) &&
-                (r.Failed || !r.Active && r.Conclusion == "success")));
+                (r.Failed && owners.GetValueOrDefault((change.Project, r.Id)) is { Mine: true } || !r.Active && r.Conclusion == "success")));
         }
 
         private static int EndOf(Change change) => change.Deciding.Select(r => r.Finished).DefaultIfEmpty().Max();
@@ -257,7 +259,9 @@ public sealed record Glance(Bird Bird, GlanceRow[] Rows, string Folded)
         }
 
         private string FailedLink(Change change, (long Run, int Attempt)[] failures, Job[] jobs) => !input.Links ? "" :
-            jobs.FirstOrDefault(j => Change.Failure(j.Conclusion) && j.Url.Length > 0)?.Url ??
+            // A run that passed may have tolerated a failed job.
+            jobs.FirstOrDefault(j => Change.Failure(j.Conclusion) && j.Url.Length > 0 &&
+                change.Deciding.Any(r => r.Id == j.RunId && (r.Active || r.Failed)))?.Url ??
             (failures.Length > 0 ? $"https://github.com/{change.Project.Owner}/{change.Project.Id}/actions/runs/{failures[0].Run}" : Link(change));
 
         // Every unfinished run needs an estimate. One unknown run could outlast the rest.
@@ -267,9 +271,11 @@ public sealed record Glance(Bird Bird, GlanceRow[] Rows, string Folded)
             foreach (var run in change.Deciding.Where(r => r.Active))
             {
                 if (run.Attempt > 1 || run.Created == 0 || input.Past.Run(change.Project, run) is not int usual) return "";
-                most = Math.Max(most, usual - (now - run.Created));
+                int left = usual - (now - run.Created);
+                if (left <= 0) return "";
+                most = Math.Max(most, left);
             }
-            return most <= 0 || !source.Fresh ? "" : $"~{Math.Max(1, (most + 59) / 60)}m left";
+            return most == 0 || !source.Fresh ? "" : $"~{Math.Max(1, (most + 59) / 60)}m left";
         }
 
         private static IEnumerable<string> Held(Change change, Job[] open)

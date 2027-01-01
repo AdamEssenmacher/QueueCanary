@@ -55,7 +55,7 @@ The menu bar icon stays quiet unless the user might want to act.
 
 | Situation | Bird | Notification | Clears when |
 |---|---|---|---|
-| My change failed | Red, "Peerless failed" | Once, when the change finishes | I open it here or on GitHub, re-run it or push to the same branch again |
+| My change failed | Red, "Peerless failed" | Once, when the change finishes | I open it here or on GitHub, re-run it or push to the same branch again myself |
 | My job is queued for a runner longer than usual | Orange, "Waiting 8m" | Once per change | The job starts or is cancelled |
 | My work is running or in a normal line | Blue dot | None | It finishes |
 | My change passed | No color | Only after choosing "Tell me when it's done" | Not applicable |
@@ -77,7 +77,7 @@ The menu bar icon stays quiet unless the user might want to act.
 **When a change is finished**
 
 - Only the workflows that ran for its newest commit decide. An older commit's run doesn't delay the result.
-- A run held only for approval counts as finished, because it could stay that way for days. The change stays under Waiting unless another workflow failed.
+- A run held only for approval counts as finished, because it could stay that way for days. The change stays under Waiting unless another workflow failed. If a job in the held run has failed, the row shows it, but the bird waits for that run to end.
 - The bird turns red once a check sees the change finished at least 30 seconds after it ended. That leaves time for a follow-up workflow to start, and works the same after a restart. The popover shows the failure right away.
 
 **What counts as failed**
@@ -93,7 +93,7 @@ The menu bar icon stays quiet unless the user might want to act.
 **When a failure leaves the popover**
 
 - Every workflow that failed has passed in a later run on the same branch, which fixes it.
-- Or each has failed again in a later run, so the newer change shows it instead.
+- Or each has failed again in a later change of the user's, which shows it instead. Someone else's failure or push never hides the user's.
 - Or a day has passed.
 
 **Repositories that aren't watched** are checked too rarely for alerts. Their changes appear in the popover but never turn the bird red or orange.

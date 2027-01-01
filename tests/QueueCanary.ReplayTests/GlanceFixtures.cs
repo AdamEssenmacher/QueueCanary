@@ -115,6 +115,10 @@ internal static class GlanceFixtures
         Check(See([failed, Run(2, trigger: "push", branch: "other")]).Bird.Mood == Mood.Failed, "A push to another branch doesn't");
         Check(See([failed, Run(2, trigger: "schedule", branch: "main")]).Bird.Mood == Mood.Failed, "Nor does a scheduled run");
         Check(Row(See([failed, Run(2, result: "success", trigger: "push", branch: "main")])) == null, "A later push that passes fixes it");
+        Check(Row(See([failed, Run(2, result: "success", trigger: "push", branch: "main", actor: "someone")])) == null, "Whoever pushed it");
+        foreach (var theirs in new[] { Run(2, trigger: "push", branch: "main", actor: "someone"),
+            Run(2, result: "failure", trigger: "push", branch: "main", actor: "someone"), Run(2, result: "failure", trigger: "schedule", branch: "main") })
+            Check(See([failed, theirs]) is { Bird.Mood: Mood.Failed } still && Row(still)?.Failures is [(1, 1)], $"Someone else's work can't hide the user's failure: {theirs}");
         Check(Row(See([failed, Run(2, result: "success", trigger: "push", branch: "main", name: "Other")])) != null, "Another workflow doesn't");
         foreach (string result in new[] { "cancelled", "skipped" })
             Check(Row(See([failed, Run(2, result: result, trigger: "push", branch: "main")])) != null, $"A {result} run fixes nothing");
@@ -148,6 +152,12 @@ internal static class GlanceFixtures
         var held = See([Run(1, "waiting", commit: "a"), Run(2, result: "success", commit: "a", name: "Lint")], Task(1, JobStatus.Waiting, 900));
         Check(held.Bird.Mood == Mood.Quiet && held.Rows.Single() is { Section: GlanceSection.Waiting, Reason: "Needs approval.", Hint: "", Time: "15m" }, "Only an approval remains");
         Check(See([Run(1, "waiting", commit: "a"), Run(2, result: "failure", commit: "a", name: "Lint")], Task(1, JobStatus.Waiting)).Bird.Mood == Mood.Failed, "An approval doesn't delay a failure");
+        var mixed = See([Run(1, "waiting")], Task(1, JobStatus.Completed, result: "failure", name: "Lint"), Task(1, JobStatus.Waiting, 900));
+        Check(mixed.Bird.Mood == Mood.Quiet && mixed.Rows.Single() is { Section: GlanceSection.Waiting, Problem: "Lint failed", Reason: "Needs approval.", Time: "15m" },
+            "A failed job stays visible while its own run is held");
+        Job tolerated = Task(1, JobStatus.Completed, result: "failure", name: "Optional"), real = Task(2, JobStatus.Completed, result: "failure", name: "iOS");
+        Check(See([Run(1, result: "success", commit: "a", name: "Lint"), Run(2, result: "failure", commit: "a")], tolerated, real).Rows.Single() is
+            { Subtitle: "Peerless #7 · iOS failed" } blamed && blamed.Url == real.Url, "Link to the job that failed the change, not a tolerated one");
         Check(See([Run(1, "pending")]).Rows.Single() is { Section: GlanceSection.Waiting, Reason: "Waiting for an earlier run." }, "Held behind another run");
         Check(See([Run(1, "queued")]).Rows.Single().Reason.StartsWith("GitHub hasn't put this in line"), "A run without jobs isn't blamed on runners");
 
@@ -215,6 +225,10 @@ internal static class GlanceFixtures
         Check(Left(Past(5), Run(1, started: 360)) == "~14m left", "Estimate from past runs");
         Check(Left(Past(4), Run(1)) == "" && Left(Past(5, "push"), Run(1)) == "", "Not from too few, or from another event");
         Check(Left(Past(5), Run(1, started: 1300)) == "" && Left(Past(5), Run(1, attempt: 2)) == "", "Not once overdue, or for a rerun");
+        var two = new PastWork([], new[] { "CI", "Lint" }.SelectMany(name => Enumerable.Range(0, 5).Select(i =>
+            (Home, Run(i + 100, result: "success", started: 1200, ended: 0, name: name), Array.Empty<Job>()))));
+        Check(Left(two, Run(1, commit: "a"), Run(2, commit: "a", name: "Lint")) == "~15m left" &&
+            Left(two, Run(1, commit: "a"), Run(2, commit: "a", name: "Lint", started: 1900)) == "", "One overdue workflow rules out an estimate");
         Check(Left(Past(5), Run(1, commit: "a"), Run(2, commit: "a", name: "New")) == "", "Every workflow needs an estimate");
 
         var done = Task(1, JobStatus.Completed, result: "success");
