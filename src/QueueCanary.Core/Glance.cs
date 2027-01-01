@@ -182,10 +182,12 @@ public sealed record Glance(Bird Bird, GlanceRow[] Rows, string Folded)
             if (section == GlanceSection.Running) time = queued.Length == 0 ? Left(source, change) : "";
             else
             {
-                // With nothing queued, show how long the change has been held.
-                int? since = queued.Length > 0 ? Queued(queued[0]) : open.Length > 0 ? open.Min(j => j.Since)
-                    : change.Finished ? EndOf(change) : order;
-                if (since is int from) (order, time) = (from, from == 0 ? "" : Duration(now - from));
+                // With nothing queued, show how long the change has been held. A re-run keeps the time its
+                // first attempt was created, so until it has jobs nothing says when this attempt began.
+                int since = queued.Length > 0 ? Queued(queued[0]) : open.Length > 0 ? open.Min(j => j.Since)
+                    : change.Finished ? EndOf(change) : change.Deciding.Any(r => r.Active && r.Attempt > 1) ? 0 : order;
+                // An unknown wait goes after the known ones instead of passing for the longest.
+                (order, time) = since == 0 ? (int.MaxValue, "") : (since, Duration(now - since));
             }
             var first = section == GlanceSection.Waiting ? queued.FirstOrDefault() ?? open.FirstOrDefault() : null;
             return new(change.Id, section, change.Title, Join(Place(change), done), time, problem,

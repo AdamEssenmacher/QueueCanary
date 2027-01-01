@@ -181,6 +181,13 @@ internal static class GlanceFixtures
             { Subtitle: "Peerless #7 · iOS failed" } blamed && blamed.Url == real.Url, "Link to the job that failed the change, not a tolerated one");
         Check(See([Run(1, "pending")]).Rows.Single() is { Section: GlanceSection.Waiting, Reason: "Waiting for an earlier run." }, "Held behind another run");
         Check(See([Run(1, "queued")]).Rows.Single().Reason.StartsWith("GitHub hasn't put this in line"), "A run without jobs isn't blamed on runners");
+        // A re-run keeps the time its first attempt was created, which says nothing about this wait.
+        Workflow again = Run(1, "pending", attempt: 2, started: 2 * Day), recent = Run(2, "pending", branch: "b", pull: 8, started: 600);
+        var rerun = See([again, recent]);
+        Check(rerun.Rows.Select(r => (r.Subtitle, r.Time)).SequenceEqual([("Peerless #8", "10m"), ("Peerless #7", "")]) && rerun.Bird.Mood == Mood.Working,
+            $"A re-run held behind another run shows no time and sorts after the waits that are known: {string.Join(", ", rerun.Rows.Select(r => $"{r.Subtitle} {r.Time}"))}");
+        Check(See([again with { Status = "queued" }, recent]).Rows[^1] is { Subtitle: "Peerless #7", Time: "" }, "Nor does one GitHub hasn't put in line");
+        Check(See([again, recent], Task(1, JobStatus.Pending, 900) with { Attempt = 2 }).Rows.Select(r => r.Time).SequenceEqual(["15m", "10m"]), "Its own jobs still say how long they have been held");
 
         var folded = See([Run(1, result: "success"), Run(2, result: "success", branch: "b", pull: 8), Run(3, result: "cancelled", branch: "c", pull: 9),
             Run(4, result: "success", branch: "d", pull: 10, ended: 41000), Run(5, actor: "someone", branch: "e", pull: 11)]);
