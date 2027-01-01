@@ -14,6 +14,7 @@ internal sealed class CountedApi(IGitHubApi inner) : IGitHubApi
     public int Requests, Failures;
     public async Task<JsonElement> GetAsync(string path, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         Interlocked.Increment(ref Requests);
         try { return await inner.GetAsync(path, token).ConfigureAwait(false); }
         catch (Exception e) when (e is not OperationCanceledException)
@@ -72,6 +73,7 @@ public sealed partial class MonitorSession
     public void Resume()
     {
         suspended = false;
+        resumedAt = Now;
         if (!connection.Current.Live) return;
         // Keep the last view and its selection, but never bridge the sleep interval.
         nextScan = 0;

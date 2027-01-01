@@ -5,12 +5,14 @@ namespace QueueCanary.App;
 
 public sealed record CapacitySample(string Owner, bool Complete, int Macs, int Hosted, int MacQueued,
     int Queued, int MacLimit, int HostedLimit);
-public sealed record WatchedSample(string Owner, string Project, int Observed, Job[] Jobs);
-public sealed record HistoryBatch(int At, string Session, CapacitySample[] Owners, WatchedSample[]? Watched)
+/// Waits is null unless watched repositories were read.
+public sealed record HistoryBatch(int At, string Session, CapacitySample[] Owners, RunnerWait[]? Waits)
 {
     public SavedRun[] Finished { get; init; } = [];
     /// Runs deleted on GitHub.
     public long[] Deleted { get; init; } = [];
+    /// Replaces every saved baseline. Null leaves them alone.
+    public Baseline[]? Baselines { get; init; }
 }
 public sealed record HistoryData(Observation[] Observations, ObservedWait[] Waits);
 
@@ -21,6 +23,10 @@ public interface IUsageStore
     void Clear(int at);
     SavedActivity Load(int now);
     void Mark(Alert alert);
+    /// Replaces every saved baseline.
+    void Save(Baseline[] baselines);
+    /// Saves one baseline and leaves the others alone.
+    void Save(Baseline baseline);
 }
 
 /// Local SQLite, partitioned by the authenticated profile and workflow owner.
@@ -48,6 +54,7 @@ public sealed partial class UsageStore(string path, string account) : IUsageStor
                   account TEXT, owner TEXT, at INTEGER, session TEXT, complete INTEGER,
                   macs INTEGER, hosted INTEGER, mac_queue INTEGER, queue INTEGER, mac_limit INTEGER, hosted_limit INTEGER,
                   PRIMARY KEY(account, owner, at));
+                -- Earlier versions timed waits themselves. Their rows remain until they expire.
                 CREATE TABLE IF NOT EXISTS pending (
                   account TEXT, owner TEXT, job INTEGER, session TEXT, first_seen INTEGER, last_seen INTEGER,
                   valid INTEGER, PRIMARY KEY(account, owner, job));
@@ -85,54 +92,11 @@ public sealed partial class UsageStore(string path, string account) : IUsageStor
                 ("macQueue", owner.MacQueued), ("queue", owner.Queued), ("macLimit", owner.MacLimit),
                 ("hostedLimit", owner.HostedLimit));
 
-        if (batch.Watched != null)
-        {
-            var pending = new Dictionary<(string, long), (string Session, int First, int Last, bool Valid)>();
-            using (var query = db.CreateCommand())
-            {
-                query.Transaction = tx;
-                query.CommandText = "SELECT owner,job,session,first_seen,last_seen,valid FROM pending WHERE account=$account";
-                query.Parameters.AddWithValue("$account", account);
-                using var reader = query.ExecuteReader();
-                while (reader.Read())
-                    pending[(reader.GetString(0), reader.GetInt64(1))] =
-                        (reader.GetString(2), reader.GetInt32(3), reader.GetInt32(4), reader.GetBoolean(5));
-            }
-
-            foreach (var repo in batch.Watched)
-            foreach (var job in repo.Jobs.Where(j => j.JobId > 0 && j.Hosted))
-            {
-                bool tracked = pending.Remove((repo.Owner, job.JobId), out var old);
-                bool continuous = tracked && old.Valid && old.Session == batch.Session &&
-                    repo.Observed - old.Last is >= 0 and <= HistoryAnalysis.MaxGap;
-                if (job.Status == JobStatus.Queued)
-                {
-                    Write("""
-                        INSERT OR REPLACE INTO pending VALUES
-                        ($account,$owner,$job,$session,$first,$last,$valid)
-                        """, ("owner", repo.Owner), ("job", job.JobId), ("session", batch.Session),
-                        ("first", tracked ? old.First : job.Since), ("last", repo.Observed), ("valid", !tracked || continuous));
-                    continue;
-                }
-                if (!tracked) continue;
-                if (continuous && job.Status is JobStatus.Running or JobStatus.Completed &&
-                    job.Conclusion is not ("cancelled" or "skipped" or "action_required") &&
-                    job.StartedAt is int started && started >= old.First && started <= repo.Observed)
-                {
-                    Write("""
-                        INSERT OR IGNORE INTO waits VALUES
-                        ($account,$owner,$job,$project,$mac,$started,$duration)
-                        """, ("owner", repo.Owner), ("job", job.JobId), ("project", repo.Project),
-                        ("mac", job.Runner == Runner.Mac), ("started", started), ("duration", started - old.First));
-                }
-                Write("DELETE FROM pending WHERE account=$account AND owner=$owner AND job=$job",
-                    ("owner", repo.Owner), ("job", job.JobId));
-            }
-            // Disappearances, disabled watches and failed pages invalidate a wait.
-            foreach (var (key, value) in pending.Where(p => p.Value.Valid))
-                Write("UPDATE pending SET valid=0 WHERE account=$account AND owner=$owner AND job=$job",
-                    ("owner", key.Item1), ("job", key.Item2));
-        }
+        foreach (var wait in batch.Waits ?? [])
+            Write("INSERT OR IGNORE INTO runner_waits VALUES ($account,$owner,$job,$project,$kind,$started,$seconds)",
+                ("owner", wait.Owner), ("job", wait.JobId), ("project", wait.Project), ("kind", wait.Kind),
+                ("started", wait.Started), ("seconds", wait.Seconds));
+        if (batch.Baselines != null) Save(db, tx, batch.Baselines);
 
         // The seven-day retention promise also covers profiles that stop polling.
         foreach (var run in batch.Finished) Save(Write, run);
@@ -148,6 +112,42 @@ public sealed partial class UsageStore(string path, string account) : IUsageStor
         CompactIfDue(db);
     }
 
+    public void Save(Baseline[] baselines)
+    {
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        Save(db, tx, baselines);
+        tx.Commit();
+    }
+
+    public void Save(Baseline baseline)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "INSERT OR REPLACE INTO baselines VALUES ($account,$repo,$at)";
+        cmd.Parameters.AddWithValue("$account", account);
+        cmd.Parameters.AddWithValue("$repo", baseline.Repository);
+        cmd.Parameters.AddWithValue("$at", baseline.At);
+        cmd.ExecuteNonQuery();
+    }
+
+    private void Save(SqliteConnection db, SqliteTransaction tx, Baseline[] baselines)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM baselines WHERE account=$account";
+        cmd.Parameters.AddWithValue("$account", account);
+        cmd.ExecuteNonQuery();
+        cmd.CommandText = "INSERT INTO baselines VALUES ($account,$repo,$at)";
+        var repo = cmd.Parameters.Add("$repo", SqliteType.Text);
+        var at = cmd.Parameters.Add("$at", SqliteType.Integer);
+        foreach (var baseline in baselines)
+        {
+            (repo.Value, at.Value) = (baseline.Repository, baseline.At);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     public HistoryData Read(string owner, bool mac, int from, int to)
     {
         using var db = Open();
@@ -157,8 +157,11 @@ public sealed partial class UsageStore(string path, string account) : IUsageStor
         cmd.CommandText = """
             SELECT at,session,complete,macs,hosted,mac_queue,queue,mac_limit,hosted_limit
             FROM samples WHERE account=$account AND owner=$owner AND at BETWEEN $start AND $end ORDER BY at;
-            SELECT project,seconds FROM waits WHERE account=$account AND owner=$owner
-              AND started BETWEEN $from AND $end AND ($mac=0 OR mac=1);
+            SELECT project,seconds FROM runner_waits WHERE account=$account AND owner=$owner
+              AND started BETWEEN $from AND $end AND (kind=$macKind OR ($mac=0 AND kind=$hostedKind))
+            UNION ALL SELECT project,seconds FROM waits old WHERE account=$account AND owner=$owner
+              AND started BETWEEN $from AND $end AND ($mac=0 OR mac=1) AND NOT EXISTS
+              (SELECT 1 FROM runner_waits WHERE account=$account AND owner=$owner AND job=old.job);
             """;
         cmd.Parameters.AddWithValue("$account", account);
         cmd.Parameters.AddWithValue("$owner", owner);
@@ -166,6 +169,8 @@ public sealed partial class UsageStore(string path, string account) : IUsageStor
         cmd.Parameters.AddWithValue("$from", from);
         cmd.Parameters.AddWithValue("$end", to);
         cmd.Parameters.AddWithValue("$mac", mac);
+        cmd.Parameters.AddWithValue("$macKind", RunnerWait.Mac);
+        cmd.Parameters.AddWithValue("$hostedKind", RunnerWait.Hosted);
         using var r = cmd.ExecuteReader();
         while (r.Read()) observations.Add(new(r.GetInt32(0), r.GetString(1), r.GetBoolean(2),
             r.GetInt32(mac ? 3 : 4), r.GetInt32(mac ? 5 : 6), r.GetInt32(mac ? 7 : 8)));
@@ -183,7 +188,9 @@ public sealed partial class UsageStore(string path, string account) : IUsageStor
         cmd.CommandText = """
             DELETE FROM samples WHERE account=$account;
             DELETE FROM waits WHERE account=$account;
+            DELETE FROM runner_waits WHERE account=$account;
             DELETE FROM pending WHERE account=$account;
+            DELETE FROM baselines WHERE account=$account;
             DELETE FROM saved_runs WHERE account=$account;
             DELETE FROM saved_jobs WHERE account=$account;
             DELETE FROM alerts WHERE account=$account;

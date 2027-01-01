@@ -50,6 +50,7 @@ public sealed partial class MonitorSession
     public void Stop()
     {
         CancelScan();
+        StopCatchUp();
         request?.Cancel();
         request = null;
     }
@@ -80,6 +81,7 @@ public sealed partial class MonitorSession
         identityIssue = "";
         clearedAt = 0;
         ForgetAll();
+        baselines.Clear();
         StartHistorySegment();
         requestNumber++;
         filter = DefaultFilter;
@@ -166,12 +168,19 @@ public sealed partial class MonitorSession
         bool watching = enabled.Add(id);
         if (!watching) enabled.Remove(id);
         if (enabled.Count == 0) return;
+        // Watching a repository again starts fresh, even if no refresh ran in between.
+        if (watching) baselines[BaselineKey(project)] = Now;
+        else baselines.Remove(BaselineKey(project));
+        firstReads.Remove(BaselineKey(project));
+        caughtUp.Remove(BaselineKey(project));
+        catchUpAfter.Remove(BaselineKey(project));
         Stop();
         profile = profile with { Watched = enabled.Order().ToArray() };
         profiles.Save(profile);
         StartHistorySegment();
         ReconcileInventory(project, watching);
         RebuildWatchlist(profile);
+        SaveBaselines(watching ? new(BaselineKey(project), Now) : null);
         Publish(false);
         Refresh();
     }
@@ -218,13 +227,14 @@ public sealed partial class MonitorSession
             var prior = samples.Select(WithRechecks).ToArray();
             var result = await Task.Run(() => feed.ReadWatchedAsync(prior, token), token);
             bool limited = result.Any(s => s.Error == "Rate limited");
-            await VerifyIdentity(account, token, limited ? polling.PauseWatched : null);
+            await VerifyIdentity(account, token, limited ? StopsCatchUp(polling.PauseWatched) : null);
             MeasureRefresh(prior, result);
             samples = result;
             Remember();
             Publish(true);
             Record(true, Now);
             if (Now >= nextScan && samples.Any(s => s.Fresh)) ScanOwners();
+            CatchUp();
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
         catch (Exception error)

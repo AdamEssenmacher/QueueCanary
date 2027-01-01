@@ -8,6 +8,8 @@ public sealed record ProjectSample(Repository Project, int Observed, Job[] Jobs,
     WaitingRun[] Waiting, string Error = "", int CheckedWaits = 0)
 {
     public bool Fresh => Error.Length == 0;
+    /// When this refresh began. Observed is when it ended, and work can appear in between.
+    public int Started { get; init; }
     /// Every run read in this sample, including finished runs whose jobs were not loaded.
     public Workflow[] Runs { get; init; } = [];
     /// The last retained run that was reread, so the next check continues below it.
@@ -21,7 +23,7 @@ public sealed record ProjectSample(Repository Project, int Observed, Job[] Jobs,
     public static ProjectSample Empty(Repository project) => new(project, 0, [], [], [], "Connecting");
 }
 
-public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
+public sealed partial class ActionsFeed(IGitHubApi api, TimeProvider clock)
 {
     private int Now => checked((int)clock.GetUtcNow().ToUnixTimeSeconds());
 
@@ -64,6 +66,7 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
 
     internal async Task<ProjectSample> Fetch(ProjectSample prior, CancellationToken token)
     {
+        int began = Now;
         var project = prior.Project;
         var path = $"repos/{project.Owner}/{project.Id}/actions/runs";
         var active = new Dictionary<(long, int), Workflow>();
@@ -177,40 +180,51 @@ public sealed class ActionsFeed(IGitHubApi api, TimeProvider clock)
                 waiting.Add(new(run, $"{address}/attempts/{run.Attempt}"));
             foreach (var item in items)
             {
-                long jobId = item.GetProperty("id").GetInt64();
-                string id = Job.Key(project, run.Id, run.Attempt, jobId);
-                var status = Text(item, "status") switch
-                {
-                    "in_progress" => JobStatus.Running,
-                    "queued" => JobStatus.Queued,
-                    "completed" => JobStatus.Completed,
-                    "waiting" => JobStatus.Waiting,
-                    "pending" => JobStatus.Pending,
-                    "requested" => JobStatus.Requested,
-                    _ => JobStatus.Other
-                };
-                if (run.Status == "completed" && status != JobStatus.Completed)
-                    throw new FeedException("Run changing · retrying");
-                if (!project.Watched && status == JobStatus.Completed) continue;
-                var labels = item.GetProperty("labels").EnumerateArray().Select(x => x.GetString() ?? "").ToArray();
-                int? end = status == JobStatus.Completed ? Timestamp(item, "completed_at") ?? observed : null;
-                int? started = Timestamp(item, "started_at");
-                int since = observed;
-                if (status is JobStatus.Running or JobStatus.Completed)
-                    since = started ?? end ?? observed;
-                else if (prior.Fresh && observed - prior.Observed <= 165 &&
-                         previous.TryGetValue(id, out var old) && old.Status == status && old.RawStatus == Text(item, "status"))
-                    since = old.Since;
-                jobs[id] = new Job(id, project, Text(item, "name"), run.Name, run.Branch, run.Number, run.Attempt,
-                    Classify(labels), string.Join(", ", labels), status, since, end, run.Id,
-                    Job.Link(project, run.Id, jobId), Text(item, "conclusion"), Text(item, "status"), jobId, started);
+                string id = Job.Key(project, run.Id, run.Attempt, item.GetProperty("id").GetInt64());
+                var job = ReadJob(project, run, item, observed, previous.GetValueOrDefault(id),
+                    prior.Fresh && observed - prior.Observed <= HistoryAnalysis.MaxGap ? prior.Started : null);
+                if (project.Watched || job.Status != JobStatus.Completed) jobs[id] = job;
             }
         }
         return new(project, Now, jobs.Values.ToArray(), active.Values.ToArray(), waiting.ToArray(),
             CheckedWaits: checkWaits ? Now : prior.CheckedWaits) {
-                Runs = seen, Reread = stale.Length > 0 ? stale[^1].Id : prior.Reread,
+                Started = began, Runs = seen, Reread = stale.Length > 0 ? stale[^1].Id : prior.Reread,
                 Deleted = deleted.ToArray(), Rechecked = rechecked.ToArray()
             };
+    }
+
+    private static Job ReadJob(Repository project, Workflow run, JsonElement item, int observed, Job? old, int? lastCheck)
+    {
+        long jobId = item.GetProperty("id").GetInt64();
+        string raw = Text(item, "status");
+        var status = raw switch
+        {
+            "in_progress" => JobStatus.Running,
+            "queued" => JobStatus.Queued,
+            "completed" => JobStatus.Completed,
+            "waiting" => JobStatus.Waiting,
+            "pending" => JobStatus.Pending,
+            "requested" => JobStatus.Requested,
+            _ => JobStatus.Other
+        };
+        if (run.Status == "completed" && status != JobStatus.Completed) throw new FeedException("Run changing · retrying");
+        var labels = item.GetProperty("labels").EnumerateArray().Select(x => x.GetString() ?? "").ToArray();
+        int? end = status == JobStatus.Completed ? Timestamp(item, "completed_at") ?? observed : null;
+        int? started = Timestamp(item, "started_at");
+        // GitHub gives a start time even to jobs that never got a runner, usually their creation time.
+        bool ran = item.TryGetProperty("runner_id", out var runner) && runner.ValueKind == JsonValueKind.Number && runner.GetInt64() > 0;
+        // An approval or another run can hold a job after GitHub creates it, and GitHub doesn't report
+        // when it was released. Trust the creation time of a job seen in the queue, or one that started
+        // before the next check. Otherwise the job may have been held for hours.
+        int? queued = status is not (JobStatus.Queued or JobStatus.Running or JobStatus.Completed) ? null
+            : old == null ? Timestamp(item, "created_at") is int created && (status == JobStatus.Queued || created >= lastCheck) ? created : null
+            : old.Status is JobStatus.Queued or JobStatus.Running or JobStatus.Completed ? old.QueuedAt
+            : status == JobStatus.Queued ? observed : null;
+        int since = status is JobStatus.Running or JobStatus.Completed ? started ?? end ?? observed
+            : queued ?? (lastCheck != null && old?.Status == status && old.RawStatus == raw ? old.Since : observed);
+        return new Job(Job.Key(project, run.Id, run.Attempt, jobId), project, Text(item, "name"), run.Name, run.Branch,
+            run.Number, run.Attempt, Classify(labels), string.Join(", ", labels), status, since, end, run.Id,
+            Job.Link(project, run.Id, jobId), Text(item, "conclusion"), raw, jobId, ran ? started : null) { QueuedAt = queued };
     }
 
     private async Task<List<JsonElement>> Pages(string prefix, string field, CancellationToken token)

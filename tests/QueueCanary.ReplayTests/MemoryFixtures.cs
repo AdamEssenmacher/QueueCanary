@@ -403,19 +403,22 @@ internal static partial class ProfileFixtures
         Console.WriteLine("PASS restarts, reruns, closed pull requests, account switches, clearing, deleted runs and disk errors keep the right changes");
 
         async Task Refresh(MonitorSession s) { s.Refresh(true); await Quiet(s); }
-        static async Task Quiet(MonitorSession s)
-        {
-            // Loading can publish and save again, so wait until the disk queue stops changing.
-            Task last;
-            do
-            {
-                await Settled(s);
-                last = s.PendingHistory;
-                try { await last; } catch (IOException) { }
-                await Task.Delay(20);
-            } while (last != s.PendingHistory || s.Connection.Current.Refreshing || s.Coverage.Current.Scanning);
-        }
+        static Task Quiet(MonitorSession s) => QuietSession(s);
     });
+
+    private static async Task QuietSession(MonitorSession s)
+    {
+        // Loading can publish and save again, so wait until the disk queue stops changing.
+        Task last;
+        do
+        {
+            await Settled(s);
+            last = s.PendingHistory;
+            try { await last; } catch (IOException) { }
+            await s.PendingCatchUp;
+            await Task.Delay(20);
+        } while (last != s.PendingHistory || s.Connection.Current.Refreshing || s.Coverage.Current.Scanning);
+    }
 
     private sealed class MemoryClock : TimeProvider
     {
@@ -439,10 +442,12 @@ internal static partial class ProfileFixtures
             return FailLoads-- > 0 ? throw new IOException("busy") : inner.Load(now);
         }
         public void Mark(Alert alert) => inner.Mark(alert);
+        public void Save(Baseline[] baselines) => inner.Save(baselines);
+        public void Save(Baseline baseline) => inner.Save(baseline);
     }
 
     private sealed record ApiRun(long Id, string Branch, string? Conclusion, int Attempt = 1, int Pull = 0, int Updated = 0,
-        string Sha = "", int Flow = 1);
+        string Sha = "", int Flow = 1, int Created = 0);
 
     /// One repository with runs that can leave the recent page.
     private sealed class MemoryApi(MemoryClock clock) : IGitHubApi
@@ -452,21 +457,40 @@ internal static partial class ProfileFixtures
         public readonly HashSet<long> Hidden = [];
         public readonly HashSet<long> Deleted = [], Forbidden = [];
         public bool WithoutJobs;
+        /// Whether listing a whole week finds anything. Off by default, so other cases cannot lean on it.
+        public bool Listed;
+        public int Lists, JobCreated = clock.Seconds - 300;
+        public string? InventoryFailure, ListFailure, WatchedFailure, OtherFailure;
+        public Action? BeforeList;
+        public FeedException? LoginFailure;
+        public int JobReads => paths.Count(p => p.Contains("/jobs?"));
         private readonly System.Collections.Concurrent.ConcurrentQueue<string> paths = [];
         public int Reads(long id) => paths.Count(p => p.EndsWith($"/runs/{id}"));
         public void Finish(long id, string conclusion) =>
             Runs = Runs.Select(r => r.Id == id ? r with { Conclusion = conclusion, Updated = clock.Seconds } : r).ToArray();
 
+        /// Delays a response that GitHub has already produced.
+        public Func<string, Task?>? Hold;
         public Task<JsonElement> GetAsync(string path, CancellationToken token)
+        {
+            var response = Respond(path);
+            return Hold?.Invoke(path) is { } held ? After(held, response) : response;
+            static async Task<JsonElement> After(Task held, Task<JsonElement> response) { await held; return await response; }
+        }
+
+        private Task<JsonElement> Respond(string path)
         {
             paths.Enqueue(path);
             static Task<JsonElement> Json(object value) => Task.FromResult(JsonSerializer.SerializeToElement(value));
             static string Time(int at) => DateTimeOffset.FromUnixTimeSeconds(at).ToString("yyyy-MM-ddTHH:mm:ssZ");
+            if (path == "user" && LoginFailure is { } login) throw login;
             if (path == "user") return Json(new { login = Account.Login, id = Account.Id });
             if (path == "rate_limit") return Json(new { resources = new { core = new { remaining = 4000, limit = 5000, reset = 0 } } });
+            if (path.StartsWith("user/repos") && InventoryFailure is { } unlisted) throw new FeedException(unlisted);
             if (path.StartsWith("user/repos"))
                 return Json(Account == Original ? Array.Empty<object>() : new object[] { new { name = "a", owner = new { login = Account.Login } } });
             if (path.StartsWith("user")) return Json(Array.Empty<object>());
+            if (path.Contains("/AdamE.Firestore.Peerless/") && OtherFailure is { } other) throw new FeedException(other);
             if (!path.Contains("/oahu/actions/")) return Json(new { total_count = 0, workflow_runs = Array.Empty<object>() });
             object Run(ApiRun r) => new
             {
@@ -474,14 +498,35 @@ internal static partial class ProfileFixtures
                 head_sha = r.Sha.Length > 0 ? r.Sha : $"sha{r.Id}", status = r.Conclusion == null ? "in_progress" : "completed", conclusion = r.Conclusion,
                 @event = r.Branch == "main" ? "push" : "pull_request", display_title = $"Title {r.Id}",
                 actor = new { login = Original.Login }, head_repository = new { full_name = "AdamEssenmacher/oahu" },
-                repository = new { id = 1 }, created_at = "2026-12-30T11:50:00Z", updated_at = Time(r.Updated),
+                repository = new { id = 1 }, created_at = r.Created == 0 ? "2026-12-30T11:50:00Z" : Time(r.Created), updated_at = Time(r.Updated),
                 pull_requests = r.Pull == 0 ? [] : new[] { new { number = r.Pull, head = new { @ref = r.Branch }, @base = new { repo = new { id = 1 } } } }
             };
+            if (path.Contains("created="))
+            {
+                Lists++;
+                if (ListFailure is { } failure) throw new FeedException(failure);
+                BeforeList?.Invoke();
+                var page = int.Parse(path[(path.LastIndexOf('=') + 1)..]);
+                // As on GitHub, search by creation time and result, newest first.
+                var query = System.Web.HttpUtility.ParseQueryString(path[path.IndexOf('?')..]);
+                string created = query["created"]!, status = query["status"]!;
+                bool Matches(ApiRun r)
+                {
+                    string at = r.Created == 0 ? "2026-12-30T11:50:00Z" : Time(r.Created);
+                    var ends = created.Split("..");
+                    return (status == "completed" || status == r.Conclusion) && (ends.Length == 2
+                        ? string.CompareOrdinal(at, ends[0]) >= 0 && string.CompareOrdinal(at, ends[1]) <= 0
+                        : string.CompareOrdinal(at, created[2..]) >= 0);
+                }
+                var all = !Listed ? [] : Runs.Where(r => r.Conclusion != null && Matches(r) && !Deleted.Contains(r.Id)).OrderByDescending(r => r.Id).ToArray();
+                return Json(new { total_count = all.Length, workflow_runs = all.Skip((page - 1) * 100).Take(100).Select(Run) });
+            }
             if (path.Contains("status="))
             {
                 var active = path.Contains("status=in_progress") ? Runs.Where(r => r.Conclusion == null).Select(Run).ToArray() : [];
                 return Json(new { total_count = active.Length, workflow_runs = active });
             }
+            if (path.EndsWith("runs?per_page=10") && WatchedFailure is { } trouble) throw new FeedException(trouble);
             if (path.EndsWith("runs?per_page=10"))
                 return Json(new { workflow_runs = Runs.Where(r => !Hidden.Contains(r.Id)).OrderByDescending(r => r.Id).Select(Run).ToArray() });
             var run = Runs.Single(r => path.Contains($"/runs/{r.Id}/") || path.EndsWith($"/runs/{r.Id}"));
@@ -491,7 +536,7 @@ internal static partial class ProfileFixtures
             if (WithoutJobs) return Json(new { total_count = 0, jobs = Array.Empty<object>() });
             return Json(new { total_count = 1, jobs = new[] { new { id = run.Id * 100 + run.Attempt, name = $"Job {run.Id}",
                 status = run.Conclusion == null ? "in_progress" : "completed", conclusion = run.Conclusion, labels = new[] { "xcode-27" },
-                started_at = "2026-12-30T11:59:00Z", completed_at = run.Conclusion == null ? null : Time(run.Updated) } } });
+                created_at = Time(JobCreated), started_at = Time(JobCreated + 5), completed_at = run.Conclusion == null ? null : Time(run.Updated), runner_id = 7 } } });
         }
     }
 }

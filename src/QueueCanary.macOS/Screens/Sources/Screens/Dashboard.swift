@@ -421,7 +421,7 @@ struct Dashboard: View {
                     Button("Close details", systemImage: "xmark.circle.fill") { selection = nil }
                         .buttonStyle(.plain).labelStyle(.iconOnly)
                 }
-                Text("\(job.project)  ·  \(job.labels)  ·  \(job.status == "Queued" ? "Observed wait ≥" : job.result) \(job.duration(sample, stale: isStale(job)))")
+                Text("\(job.project)  ·  \(job.labels)  ·  \(job.status == "Queued" ? "Waiting" : job.result) \(job.duration(sample, stale: isStale(job)))")
                     .font(.callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                 Text(statusMeaning(job.status)).font(.callout).foregroundStyle(.secondary)
             }.padding(.horizontal, 18).padding(.vertical, 12)

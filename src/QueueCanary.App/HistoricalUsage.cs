@@ -61,9 +61,11 @@ public sealed partial class MonitorSession
         StartHistorySegment();
         clearedAt = Now;
         ForgetAll();
+        foreach (var source in samples) baselines[BaselineKey(source.Project)] = clearedAt;
         // Nothing older remains to load. Runs that finished before now stay out of the new history.
         recalled = true;
         UpdateHistory(clear: true);
+        SaveBaselines();
         Publish(false);
     }
 
@@ -77,12 +79,8 @@ public sealed partial class MonitorSession
         // Incomplete observations are stored as explicit breaks, never as idle time.
         var personal = SampleFor(state.Personal);
         var contributor = SampleFor(state.Contributor);
-        WatchedSample[]? readings = watched
-            ? samples.Where(s => s.Fresh).Select(s => new WatchedSample(s.Project.Owner, s.Project.Name,
-                s.Observed, s.Jobs.Where(j => j.Status != JobStatus.Queued || j.Since >= clearedAt).ToArray())).ToArray()
-            : null;
-        UpdateHistory(new(now, historySession, Contributor.Length == 0 ? [personal] : [personal, contributor], readings)
-            { Finished = TakeUnsaved(), Deleted = deleted.ToArray() });
+        UpdateHistory(Finished(new(now, historySession, Contributor.Length == 0 ? [personal] : [personal, contributor],
+            watched && recalled ? TakeWaits() : null)));
     }
 
     private static HistoryReport BuildReport(IUsageStore store, HistoryFilter choice, int now)

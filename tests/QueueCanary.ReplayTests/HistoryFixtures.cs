@@ -36,33 +36,46 @@ internal static class HistoryFixtures
         {
             var store = new UsageStore(path, "profile");
             var project = Replay.Oahu;
-            Job Queued(int n, Runner runner = Runner.Mac) => new($"id{n}", project, "private name", "private workflow",
-                "private branch", 11, 1, runner, "macos-latest", JobStatus.Queued, 1000, JobId: n);
-            Job Start(int n) => Queued(n) with { Status = JobStatus.Running, StartedAt = 1035 };
+            Job Started(int n, Runner runner = Runner.Mac, string labels = "macos-latest", int queued = 1000) => new($"id{n}", project,
+                "private name", "private workflow", "private branch", 11, 1, runner, labels, JobStatus.Running, 1035, JobId: n,
+                StartedAt: 1035) { QueuedAt = queued };
             void Record(int time, string session, params Job[] jobs) =>
                 store.Append(new(time, session, [new(project.Owner, true, 5, 9, 2, 3, 5, 20)],
-                    [new(project.Owner, project.Name, time, jobs)]));
-            Record(1000, "one", Queued(1), Queued(2), Queued(3), Queued(4), Queued(5),
-                Queued(6, Runner.SelfHostedMac), Queued(7, Runner.Linux), Queued(8));
-            Record(1020, "one", Queued(1), Queued(2), Queued(3), Queued(4), Queued(5),
-                Queued(6, Runner.SelfHostedMac), Queued(7, Runner.Linux));
-            Record(1040, "one", Start(1), Start(2) with { Status = JobStatus.Completed, Conclusion = "success" },
-                Start(3) with { Status = JobStatus.Completed, Conclusion = "cancelled" },
-                Queued(4), Queued(5), Start(6) with { Runner = Runner.SelfHostedMac },
-                Start(7) with { Runner = Runner.Linux }, Start(8));
-            Record(1050, "two", Start(1), Start(4), Start(5));
+                    jobs.Select(RunnerWait.From).OfType<RunnerWait>().ToArray()));
+            // Jobs 3 to 6 never waited for a runner: cancelled, carried over by a rerun, held, still queued.
+            Record(1020, "one", Started(1), Started(2) with { Status = JobStatus.Completed, Conclusion = "failure" },
+                Started(3) with { Status = JobStatus.Completed, Conclusion = "cancelled", StartedAt = null }, Started(4, queued: 5000),
+                Started(5) with { QueuedAt = null }, Started(6) with { Status = JobStatus.Queued, StartedAt = null },
+                Started(7, Runner.Linux, "ubuntu-latest"), Started(8, Runner.SelfHostedMac, "xcode-27, self-hosted"),
+                Started(9, Runner.SelfHostedMac, "Self-Hosted, Xcode-27"), Started(10, Runner.SelfHosted, "self-hosted, gpu"),
+                Started(11, Runner.Unknown, "ubuntu-24-core"));
+            Record(1040, "one", Started(1));
+            Record(1050, "two");
+            using (var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path};Pooling=False"))
+            {
+                db.Open();
+                using var query = db.CreateCommand();
+                // An earlier version recorded a shorter wait for job 1, and job 12 only.
+                query.CommandText = $"""
+                    INSERT INTO waits VALUES ('profile','{project.Owner}',1,'OAHU',1,1035,5),('profile','{project.Owner}',12,'OAHU',1,1035,35);
+                    INSERT INTO pending VALUES ('profile','{project.Owner}',13,'old',1000,1000,1);
+                    SELECT group_concat(kind || ':' || n, ' | ') FROM (SELECT kind,count(*) n FROM runner_waits GROUP BY kind ORDER BY kind);
+                    """;
+                Check((string)query.ExecuteScalar()! ==
+                    "Hosted:1 | gpu, self-hosted:1 | macOS:2 | self-hosted, xcode-27:2 | ubuntu-24-core:1", "Keep each runner pool's waits apart");
+            }
             var reopened = new UsageStore(path, "profile");
             var data = reopened.Read(project.Owner, true, 0, 2000);
-            Check(data.Waits.Length == 2 && data.Waits.All(w => w.Seconds == 35), "Only continuous Mac starts count once");
-            Check(data.Observations.Length == 4 && data.Observations[0] is { Limit: 5, Running: 5, Queued: 2 },
+            Check(data.Waits.Length == 3 && data.Waits.All(w => w.Seconds == 35), "Count each Mac start once, and prefer GitHub's time over an older reading");
+            Check(data.Observations.Length == 3 && data.Observations[0] is { Limit: 5, Running: 5, Queued: 2 },
                 "Reopen real SQLite database");
-            Check(reopened.Read(project.Owner, false, 0, 2000).Waits.Length == 3, "All hosted includes Linux");
+            Check(reopened.Read(project.Owner, false, 0, 2000).Waits.Length == 4, "All hosted includes Linux");
             Check(reopened.Read(Replay.Plugin.Owner, true, 0, 2000).Observations.Length == 0, "Owner isolation");
             var alternate = new UsageStore(path, "other-profile");
             Check(alternate.Read(project.Owner, true, 0, 2000).Waits.Length == 0, "Account isolation");
             alternate.Clear(0);
-            Check(reopened.Read(project.Owner, true, 0, 2000).Waits.Length == 2, "Clearing one account preserves another");
-            Record(2000, "three", Queued(9));
+            Check(reopened.Read(project.Owner, true, 0, 2000).Waits.Length == 3, "Clearing one account preserves another");
+            Record(2000, "three");
             alternate.Append(new(HistoryAnalysis.Retention + 2000, "another",
                 [new(project.Owner, true, 1, 2, 0, 0, 5, 20)], null));
             var expired = reopened.Read(project.Owner, true, 0, 2000);

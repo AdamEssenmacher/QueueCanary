@@ -11,8 +11,12 @@ public enum AlertKind { Failure, LongWait }
 /// What the user has seen or been told about. A failure belongs to one attempt of a run, a wait to one job.
 public sealed record Alert(AlertKind Kind, long Id, int Attempt, int At, bool Seen = false, bool Notified = false);
 
+/// When a watched repository, by lowercase owner/name, started counting failures.
+public sealed record Baseline(string Repository, int At);
+
 public sealed record SavedActivity(SavedRun[] Runs, Alert[] Alerts, int ClearedAt)
 {
+    public Baseline[] Baselines { get; init; } = [];
     public static SavedActivity Empty { get; } = new([], [], 0);
 }
 
@@ -30,12 +34,17 @@ public sealed partial class UsageStore
           account TEXT, kind TEXT, id INTEGER, attempt INTEGER, at INTEGER, seen INTEGER, notified INTEGER,
           PRIMARY KEY(account, kind, id, attempt));
         CREATE TABLE IF NOT EXISTS cleared (account TEXT PRIMARY KEY, at INTEGER);
+        CREATE TABLE IF NOT EXISTS runner_waits (
+          account TEXT, owner TEXT, job INTEGER, project TEXT, kind TEXT, started INTEGER, seconds INTEGER,
+          PRIMARY KEY(account, owner, job));
+        CREATE TABLE IF NOT EXISTS baselines (account TEXT, repo TEXT, at INTEGER, PRIMARY KEY(account, repo));
         CREATE TABLE IF NOT EXISTS rewrite_due (due INTEGER);
         """;
 
     private const string ExpireAll = """
         DELETE FROM samples WHERE at < $cutoff;
         DELETE FROM waits WHERE started < $cutoff;
+        DELETE FROM runner_waits WHERE started < $cutoff;
         DELETE FROM pending WHERE last_seen < $cutoff;
         DELETE FROM alerts WHERE at < $cutoff;
         """;
@@ -122,6 +131,7 @@ public sealed partial class UsageStore
               pull,created,finished FROM saved_runs WHERE account=$account;
             SELECT kind,id,attempt,at,seen,notified FROM alerts WHERE account=$account;
             SELECT at FROM cleared WHERE account=$account;
+            SELECT repo,at FROM baselines WHERE account=$account;
             """;
         cmd.Parameters.AddWithValue("$account", account);
         using var r = cmd.ExecuteReader();
@@ -154,7 +164,11 @@ public sealed partial class UsageStore
             if (Enum.TryParse<AlertKind>(r.GetString(0), out var kind))
                 alerts.Add(new(kind, r.GetInt64(1), r.GetInt32(2), r.GetInt32(3), r.GetBoolean(4), r.GetBoolean(5)));
         r.NextResult();
-        return new(runs.ToArray(), alerts.ToArray(), r.Read() ? r.GetInt32(0) : 0);
+        int cleared = r.Read() ? r.GetInt32(0) : 0;
+        r.NextResult();
+        var baselines = new List<Baseline>();
+        while (r.Read()) baselines.Add(new(r.GetString(0), r.GetInt32(1)));
+        return new(runs.ToArray(), alerts.ToArray(), cleared) { Baselines = baselines.ToArray() };
     }
 
     // Seen and notified only ever turn on.

@@ -128,6 +128,10 @@ internal static partial class ProfileFixtures
         await PendingClear();
         SavedStore();
         await SavedSessions();
+        await QueueTimes();
+        await MissedRuns();
+        await ListedRuns();
+        await LimitedLists();
         Console.WriteLine("PASS profile migration, account switching, delayed history, stable selection and empty inventory");
     }
 
@@ -702,6 +706,8 @@ internal static partial class ProfileFixtures
         }
         public SavedActivity Load(int now) => SavedActivity.Empty;
         public void Mark(Alert alert) { }
+        public void Save(Baseline[] baselines) { }
+        public void Save(Baseline baseline) { }
         public void Clear(int at)
         {
             Clears++;

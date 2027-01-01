@@ -6,11 +6,14 @@ public enum Runner { Mac, Linux, Windows, SelfHosted, SelfHostedMac, Unknown }
 public sealed record Repository(string Id, string Owner, string Name, bool Watched = true);
 
 /// Times are in seconds relative to the session's epoch.
+/// StartedAt is when a runner started the job, or null if none did.
 public sealed record Job(string Id, Repository Project, string Name, string Workflow, string Branch,
     int Run, int Attempt, Runner Runner, string Labels, JobStatus Status, int Since, int? End = null,
     long RunId = 0, string Url = "", string Conclusion = "", string RawStatus = "",
     long JobId = 0, int? StartedAt = null)
 {
+    /// When the job began waiting for a runner. Null while it is held for another reason, or if unknown.
+    public int? QueuedAt { get; init; }
     public bool Hosted => Runner is Runner.Mac or Runner.Linux or Runner.Windows;
     public static string Key(Repository p, long run, int attempt, long job) => $"{p.Owner}/{p.Id}/{run}/{attempt}/{job}";
     public static string Link(Repository p, long run, long job) =>
