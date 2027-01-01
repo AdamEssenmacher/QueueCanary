@@ -68,7 +68,9 @@ public sealed class GitHubCli : IGitHubApi
 public sealed class FeedException(string message) : Exception(message)
 {
     internal const string SignInMessage = "Sign in with gh auth login";
-    public bool SignInRequired => Message == SignInMessage;
+    /// Where the app holds the token itself, there is no GitHub CLI to sign in with.
+    internal const string TokenMessage = "Sign in to GitHub";
+    public bool SignInRequired => Message is SignInMessage or TokenMessage;
     /// GitHub has nothing at this address. A forbidden read is different, because the item may still exist.
     public bool NotFound { get; init; }
 }
