@@ -315,7 +315,9 @@ internal static partial class ProfileFixtures
         api.Runs = [.. api.Runs, new(3, "slow", null)];
         api.Queued.Add(3);
         api.JobCreated = clock.Seconds + 30;
-        session.SeeChange(session.Attention.Items.Single(r => r.Section == "Failed").Key);
+        session.SetWatching(true);
+        Check(session.Bird.Current.Mood == Mood.Quiet && session.Attention.Items.Any(r => r.Section == "Failed"), "Opening the popover clears the bird, not the row");
+        session.SetWatching(false);
         await Refresh(session);
         Check(session.Bird.Current.Mood == Mood.Working, "A normal wait");
         int reads = api.Lists;
@@ -345,6 +347,16 @@ internal static partial class ProfileFixtures
         Check(session.Bird.Current.Mood == Mood.Failed, "Its failure is news");
         session.SeeChange(session.Attention.Items.Single(r => r.Section == "Failed").Key);
         Check(session.Bird.Current.Mood == Mood.Working, "And clears like a real one");
+        session.Restart();
+        session.SetWatching(true);
+        session.Advance(); session.Advance();
+        Check(session.Sample.Current.Second == 30 && session.Bird.Current.Mood == Mood.Working, "A failure that arrives while the popover is open is seen");
+        session.SetWatching(false);
+        session.Advance();
+        Check(session.Bird.Current.Mood == Mood.Working, "And stays seen once it closes");
+        session.Restart();
+        session.Advance(); session.Advance();
+        Check(session.Bird.Current.Mood == Mood.Failed, "With the popover closed, the next failure is news");
         await SavedWaits();
         Console.WriteLine("PASS the bird through a session: failures, opening, reruns, restarts, lost connections and long waits");
     });

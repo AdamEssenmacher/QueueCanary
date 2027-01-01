@@ -20,6 +20,7 @@ public sealed partial class MonitorSession
     public IOahuState<Bird> Bird => bird;
     private GlanceInput? glance;
     private Glance? shownGlance;
+    private bool watching;
     // The demo's failure is news again each time it restarts.
     private readonly HashSet<long> demoSeen = [];
 
@@ -79,8 +80,11 @@ public sealed partial class MonitorSession
     private void ShowGlance(int? second = null)
     {
         if (glance == null) return;
-        bool live = connection.Current.Live;
-        shownGlance = Glance.Build(glance, second ?? (live ? Now : sample.Current.Second));
+        int at = second ?? (connection.Current.Live ? Now : sample.Current.Second);
+        shownGlance = Glance.Build(glance, at);
+        // While the list is on screen, the failures in it count as seen.
+        if (watching && See(shownGlance.Rows.SelectMany(r => r.Failures).Where(f => glance.Unseen(f.Run))))
+            shownGlance = Glance.Build(glance, at);
         attention.Reconcile(shownGlance.Rows.Select(r => new PopoverRow(r.Id, r.Section.ToString(), r.Title, r.Subtitle, r.Time,
             r.Problem, r.Reason, r.Hint, r.Url, r.Status.ToString(), r.Mine)));
         summary.Set(summary.Current with {
@@ -91,14 +95,30 @@ public sealed partial class MonitorSession
         bird.Set(shownGlance.Bird);
     }
 
-    /// The user looked at a change, so its failure is no longer news.
+    /// The host says when the list of changes is on screen. Failures listed there are no longer news,
+    /// including ones that arrive while it stays open.
+    public void SetWatching(bool on)
+    {
+        watching = on;
+        if (on) ShowGlance();
+    }
+
+    /// The user opened a change, so its failure is no longer news.
     public void SeeChange(string key)
     {
-        if (shownGlance?.Rows.FirstOrDefault(r => r.Id == key) is not { Failures.Length: > 0 } row) return;
-        foreach (var (run, attempt) in row.Failures)
+        if (shownGlance?.Rows.FirstOrDefault(r => r.Id == key) is { } row && See(row.Failures)) ShowGlance();
+    }
+
+    private bool See(IEnumerable<(long Run, int Attempt)> failures)
+    {
+        bool any = false;
+        foreach (var (run, attempt) in failures.ToArray())
+        {
             if (connection.Current.Live) MarkAlert(AlertKind.Failure, run, attempt, seen: true);
             else demoSeen.Add(run);
-        ShowGlance();
+            any = true;
+        }
+        return any;
     }
 
     public void OpenChange(string key)

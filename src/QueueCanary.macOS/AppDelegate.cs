@@ -157,6 +157,7 @@ public sealed partial class AppDelegate : NSApplicationDelegate
         closeObserver = NSNotificationCenter.DefaultCenter.AddObserver(
             NSPopover.DidCloseNotification, PopoverClosed, popover);
         popover.Show(button.Bounds, button, NSRectEdge.MinYEdge);
+        session.SetWatching(true);
     }
 
     private void PopoverClosed(NSNotification notification)
@@ -167,6 +168,7 @@ public sealed partial class AppDelegate : NSApplicationDelegate
         var content = popupScreen;
         popover = null;
         popupScreen = null;
+        session.SetWatching(false);
         // OAHU closes subscriptions but intentionally leaves a usable hosting
         // controller. We never reuse it. Release both native wrappers on close.
         content?.Dispose();

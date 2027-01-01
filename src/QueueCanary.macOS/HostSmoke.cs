@@ -217,7 +217,14 @@ public sealed partial class AppDelegate
                 session.Advance();
                 await CheckBird(mood, text);
             }
-            session.SeeChange(session.Attention.Items.Single(r => r.Section == "Failed").Key);
+            // Opening the popover is enough to see the failure.
+            TogglePopover(null, EventArgs.Empty);
+            await Task.Delay(100);
+            await CheckBird(Mood.Waiting, "Waiting 8m");
+            Check(session.Attention.Items.Any(r => r.Section == "Failed"), "Seen failure stays listed");
+            popover!.Close();
+            await Task.Delay(100);
+            CheckScreens(0);
             await CheckBird(Mood.Waiting, "Waiting 8m");
             new BirdItem(status.Button!).OnNext(new(Mood.Quiet, "", "QueueCanary. Nothing needs you"));
             Check(status.Button!.Image is { Template: true }, "Quiet bird follows the menu bar");

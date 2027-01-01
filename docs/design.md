@@ -55,7 +55,7 @@ The menu bar icon stays quiet unless the user might want to act.
 
 | Situation | Bird | Notification | Clears when |
 |---|---|---|---|
-| My change failed | Red, "Peerless failed" | Once, when the change finishes | I open it here or on GitHub, re-run it or push to the same branch again myself |
+| My change failed | Red, "Peerless failed" | Once, when the change finishes | I open the popover, re-run it or push to the same branch again myself |
 | My job is queued for a runner longer than usual | Orange, "Waiting 8m" | Once per change | The job starts or is cancelled |
 | My work is running or in a normal line | Blue dot | None | It finishes |
 | My change passed | No color | Only after choosing "Tell me when it's done" | Not applicable |
@@ -68,6 +68,7 @@ The menu bar icon stays quiet unless the user might want to act.
 - Only queued jobs count toward that wait. Jobs held for approval or behind another run aren't short of a runner, so they never turn the bird orange or send a long-wait alert.
 - Failures within 5 minutes of each other become one notification, such as "3 changes failed". Clicking it opens the popover with those changes first.
 - Red beats orange. The popover shows both.
+- Opening the popover counts as seeing every failure it lists, including one that arrives while it is open. The failed change stays in the list.
 - Pushing again clears the bird, but the failed change stays in the list until it's fixed or a day passes. If the new push fails too, that is a new failure with its own alert.
 - The app saves which failures and long waits the user has seen or been told about, so a restart doesn't repeat them.
 - After sleep or a lost connection, the app catches up and sends at most one summary notification.
@@ -250,7 +251,7 @@ Each step is its own pull request with offline replay coverage.
 | 6. Setup | Let the user choose repositories, limits and alerts. Live monitoring already follows the signed-in account. | A fresh account reaches a useful popover without editing code. |
 | 7. Cancel and re-run | Add the first write requests. | Tests prove nothing is sent without permission and confirmation. |
 
-**Where the code stands.** Step 1 groups runs into changes and shows them in a Change column in the current job table. Step 2 saves finished runs, their jobs, queue waits and alert records for seven days, and restores them after a restart. It lists runs that finished while the app wasn't watching, and loads jobs for the failures among them. Each watched repository has a starting time, so older failures aren't news. Waits use GitHub's own times and are saved by runner type. Changes are rebuilt from saved runs, so one set of grouping rules applies. Step 3 puts the bird and popover rules in shared C#, so every platform can show the same rows and states. Failures the user has opened are saved as seen. Clicking a change's title lists its jobs in the current table until step 5 builds the window. The GitHub client only supports reads, so step 7 needs a separate write path.
+**Where the code stands.** Step 1 groups runs into changes and shows them in a Change column in the current job table. Step 2 saves finished runs, their jobs, queue waits and alert records for seven days, and restores them after a restart. It lists runs that finished while the app wasn't watching, and loads jobs for the failures among them. Each watched repository has a starting time, so older failures aren't news. Waits use GitHub's own times and are saved by runner type. Changes are rebuilt from saved runs, so one set of grouping rules applies. Step 3 puts the bird and popover rules in shared C#, so every platform can show the same rows and states. Failures the user has seen in the popover are saved as seen. Clicking a change's title lists its jobs in the current table until step 5 builds the window. The GitHub client only supports reads, so step 7 needs a separate write path.
 
 ## Open questions
 
