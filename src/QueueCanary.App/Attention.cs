@@ -18,6 +18,12 @@ public sealed partial class MonitorSession
     public IOahuKeyedList<PopoverRow> Attention => attention;
     public IOahuState<PopoverSummary> Summary => summary;
     public IOahuState<Bird> Bird => bird;
+    private readonly StateSource<string> openedChange = new("");
+    /// The key of the change last opened in the window. It is kept current, because a push's runs move
+    /// to the pull request's change, under another key, once its branch has a pull request.
+    public IOahuState<string> OpenedChange => openedChange;
+    // That change as last grouped. Its runs identify it under a new key.
+    private Change? opened;
     private GlanceInput? glance;
     private Glance? shownGlance;
     private bool watching;
@@ -51,6 +57,7 @@ public sealed partial class MonitorSession
             personal.Checked == 0 ? "" : $"{personal.Hosted} of {personal.HostedLimit} total",
             !reached ? glance.Offline : failing.Length > 0 ? $"Couldn't check {failing}"
                 : complete ? "" : context.Scanning ? "Still checking other repositories" : "Some repositories weren't checked", ""));
+        FollowChange();
         ShowGlance();
     }
 
@@ -61,7 +68,7 @@ public sealed partial class MonitorSession
         var sources = Replay.Projects.Select(p =>
         {
             var jobs = rows.Where(j => j.Project == p).ToArray();
-            var runs = Replay.Runs(jobs).ToArray();
+            var runs = Replay.Runs(jobs, second).ToArray();
             // Demo failures count at once instead of after the usual pause for follow-up runs.
             return new GlanceSource(p, runs, Change.Group(p, runs, jobs, Replay.Owner), jobs, !offline, second + 60);
         }).ToArray();
@@ -72,6 +79,7 @@ public sealed partial class MonitorSession
         var usage = Usage.ForOwner(rows, Replay.Owner);
         summary.Set(offline ? new("", "Unknown", "", glance.Offline, "")
             : new("", usage.Macs >= 5 ? "Full" : $"{usage.Macs} of 5", $"{usage.Hosted} of 20 total", "", ""));
+        FollowChange();
         ShowGlance(second);
     }
 
@@ -123,6 +131,24 @@ public sealed partial class MonitorSession
     public void OpenChange(string key)
     {
         SeeChange(key);
+        opened = Grouped().FirstOrDefault(c => c.Id == key);
+        openedChange.Set(opened?.Id ?? "");
         Navigate("@change/" + key);
+    }
+
+    private IEnumerable<Change> Grouped() => glance?.Sources.SelectMany(s => s.Changes) ?? [];
+
+    // Runs are grouped again on every reading, and a change's key can change with them.
+    private void FollowChange()
+    {
+        if (opened == null) return;
+        var all = Grouped().ToArray();
+        var found = all.FirstOrDefault(c => c.Id == opened.Id) ?? all
+            .Where(c => (c.Project.Owner, c.Project.Id) == (opened.Project.Owner, opened.Project.Id) && c.Runs.Intersect(opened.Runs).Any())
+            // Runs that were split between changes are followed to the newest.
+            .MaxBy(c => c.Runs.Intersect(opened.Runs).Max());
+        if (found == null) return;
+        opened = found;
+        openedChange.Set(found.Id);
     }
 }

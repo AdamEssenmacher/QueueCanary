@@ -168,7 +168,7 @@ struct Dashboard: View {
             if target.repository.hasPrefix(Self.changePrefix) {
                 (scope, runner, selection) = (nil, "All runners", nil)
                 change = String(target.repository.dropFirst(Self.changePrefix.count))
-                if ProcessInfo.processInfo.arguments.contains("--smoke") {
+                if ProcessInfo.processInfo.arguments.contains("--smoke"), model.sample.tick == 52 {
                     // Pick "All jobs" as a click in the sidebar would.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
                         let filtered = change != nil
@@ -188,6 +188,16 @@ struct Dashboard: View {
             selection = nil
             if ProcessInfo.processInfo.arguments.contains("--smoke"), model.sample.tick == 1 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { selection = rows.first?.id }
+            }
+        }
+        // The session keeps an open change's key current, for example once its branch has a pull request.
+        .onChange(of: model.openedChange) { old, key in
+            guard change == old, !key.isEmpty else { return }
+            change = key
+            guard ProcessInfo.processInfo.arguments.contains("--smoke"), old.contains("/push/"), key.contains("/pull/") else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
+                if change == key, !rows.isEmpty, rows.allSatisfy({ $0.changeKey == key }) { print("PASS change followed") }
+                fflush(stdout)
             }
         }
         .onChange(of: model.sample.tick) { _, tick in

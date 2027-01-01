@@ -378,6 +378,7 @@ internal static partial class ProfileFixtures
         await SavedWaits();
         await UnreadableHistory();
         await RateLimits();
+        await OpenedChanges();
         Console.WriteLine("PASS the bird through a session: failures, opening, reruns, restarts, lost connections and long waits");
     });
 
@@ -451,6 +452,35 @@ internal static partial class ProfileFixtures
         api.LoginFailure = new FeedException("GitHub timed out");
         await Refresh(600);
         Check(session.Bird.Current.Label == "QueueCanary. Can't reach GitHub: GitHub timed out", $"A later failure replaces it: {Seen()}");
+        session.Stop();
+    }
+
+    // The window shows one change's jobs, and the session says which change that is.
+    private static async Task OpenedChanges()
+    {
+        var clock = new MemoryClock();
+        var api = new MemoryApi(clock) { Runs = [new(1, "topic", "success", Updated: clock.Seconds - 900), new(2, "main", null)] };
+        var settings = ProfileStore.InMemory();
+        settings.Save(settings.Load(Original)! with { Watched = ["oahu"] });
+        var session = new MonitorSession(settings, source: api, timeProvider: clock);
+        session.SetLive(true);
+        await QuietSession(session);
+        async Task Refresh() { clock.Advance(30); session.Refresh(true); await QuietSession(session); }
+        int Listed() => session.Jobs.Items.Count(j => j.ChangeKey == session.OpenedChange.Current);
+
+        string pushed = session.Changes.Items.Single(c => c.Branch == "main").Key;
+        session.OpenChange(pushed);
+        var route = session.Destination.Current;
+        Check(pushed.Contains("/push/main/") && session.OpenedChange.Current == pushed && Listed() == 1, $"A push is open: {pushed}");
+        // GitHub names the pull request on a push's run once its branch has one, and the run joins that change.
+        api.Runs = api.Runs.Select(r => r.Id == 2 ? r with { Pull = 5 } : r).ToArray();
+        await Refresh();
+        Check(session.Changes.Items.All(c => c.Key != pushed) && session.OpenedChange.Current.Contains("/pull/") && Listed() == 1,
+            $"The window keeps a push's jobs when its branch gains a pull request: {session.OpenedChange.Current}");
+        Check(session.Destination.Current == route, "Following a change isn't going somewhere else");
+        api.Finish(2, "success");
+        await Refresh();
+        Check(session.OpenedChange.Current.Contains("/pull/") && Listed() == 1, "It stays open once it finishes");
         session.Stop();
     }
 
