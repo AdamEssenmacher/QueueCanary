@@ -42,6 +42,7 @@ public sealed partial class AppDelegate : NSApplicationDelegate
     private NSObject? sleepObserver;
     private NSObject? wakeObserver;
     private IDisposable? statusSubscription, commandSubscription;
+    private NSObject[] anchorObservers = [];
     private IOahuState<Snapshot> samples = null!;
     private bool Testing => NSProcessInfo.ProcessInfo.Arguments.Contains("--smoke");
 
@@ -157,11 +158,22 @@ public sealed partial class AppDelegate : NSApplicationDelegate
         closeObserver = NSNotificationCenter.DefaultCenter.AddObserver(
             NSPopover.DidCloseNotification, PopoverClosed, popover);
         popover.Show(button.Bounds, button, NSRectEdge.MinYEdge);
+        // The bird changes width with its text, and marking failures as seen clears "Peerless failed".
+        // The menu bar then moves the item, so point the popover at it again.
+        anchorObservers = new[] { NSWindow.DidResizeNotification, NSWindow.DidMoveNotification }.Select(name =>
+            NSNotificationCenter.DefaultCenter.AddObserver(name, _ => AnchorPopover(), button.Window)).ToArray();
         session.SetWatching(true);
+    }
+
+    private void AnchorPopover()
+    {
+        if (popover is { Shown: true } open) open.Show(status.Button!.Bounds, status.Button, NSRectEdge.MinYEdge);
     }
 
     private void PopoverClosed(NSNotification notification)
     {
+        foreach (var observer in anchorObservers) observer.Dispose();
+        anchorObservers = [];
         closeObserver?.Dispose();
         closeObserver = null;
         var closed = popover;

@@ -222,6 +222,16 @@ public sealed partial class AppDelegate
             await Task.Delay(100);
             await CheckBird(Mood.Waiting, "Waiting 8m");
             Check(session.Attention.Items.Any(r => r.Section == "Failed"), "Seen failure stays listed");
+            // Clearing the text narrowed the item. The popover must end up where a fresh one opens.
+            double PopoverOffset() => popover!.ContentViewController!.View.Window!.Frame.GetMidX() - status.Button!.Window!.Frame.GetMidX();
+            await Task.Delay(300);
+            double moved = PopoverOffset();
+            popover!.Close();
+            await Task.Delay(100);
+            CheckScreens(0);
+            TogglePopover(null, EventArgs.Empty);
+            await Task.Delay(300);
+            Check(Math.Abs(moved - PopoverOffset()) <= 2, $"Popover follows the bird: {moved} against {PopoverOffset()}");
             popover!.Close();
             await Task.Delay(100);
             CheckScreens(0);
