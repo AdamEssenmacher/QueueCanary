@@ -13,12 +13,16 @@ internal sealed class BirdItem(NSStatusBarButton button) : IObserver<Bird>
         var (color, badge) = bird.Mood switch
         {
             Mood.Failed => (NSColor.SystemRed, "xmark.circle"),
+            Mood.NeedsYou => (NSColor.SystemOrange, "hand.raised.fill"),
             Mood.Waiting => (NSColor.SystemOrange, "clock"),
             Mood.Offline => (NSColor.Label, "wifi.slash"),
             _ => (NSColor.Label, "")
         };
-        button.Image = Draw(color, bird.Mood, badge);
-        button.AttributedTitle = new NSAttributedString(bird.Text.Length > 0 ? " " + bird.Text : "", new NSStringAttributes
+        button.Image = Draw(color, bird.Mood, badge, bird.Stale);
+        // The text already says how many need the user. The count stands alone only when there is no text.
+        string text = bird.Text.Length > 0 ? bird.Text
+            : bird is { Mood: Mood.NeedsYou, Count: > 0 } ? bird.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) : "";
+        button.AttributedTitle = new NSAttributedString(text.Length > 0 ? " " + text : "", new NSStringAttributes
         {
             ForegroundColor = color, Font = NSFont.MenuBarFontOfSize(0)
         });
@@ -27,13 +31,17 @@ internal sealed class BirdItem(NSStatusBarButton button) : IObserver<Bird>
         ((NSView)button).AccessibilityLabel = bird.Label;
     }
 
-    private static NSImage Draw(NSColor color, Mood mood, string badge)
+    /// The bird's own width in points. A badge, when there is one, is drawn to its right.
+    internal const int Body = 19;
+
+    private static NSImage Draw(NSColor color, Mood mood, string badge, bool stale)
     {
-        const int height = 18, body = 19;
+        const int height = 18, body = Body;
         int width = mood == Mood.Quiet ? body : mood == Mood.Working ? body + 5 : body + 15;
         var image = NSImage.ImageWithSize(new CGSize(width, height), false, _ =>
         {
-            Symbol("bird.fill", color, 14, new CGRect(0, 0, body, height));
+            // An old reading keeps its state, color and badge, and loses the fill.
+            Symbol(stale ? "bird" : "bird.fill", color, 14, new CGRect(0, 0, body, height));
             if (mood == Mood.Working)
             {
                 NSColor.SystemBlue.SetFill();
