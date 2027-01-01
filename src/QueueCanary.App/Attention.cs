@@ -35,10 +35,9 @@ public sealed partial class MonitorSession
             new(Contributor, Limits.ContributorMacs, Limits.ContributorHosted, false)],
             new(recentWaits.Values, memory.Values.Select(m => (m.Project, m.Run, m.Jobs)).ToArray()))
         {
-            Offline = reached ? "" : issue switch
+            Offline = reached ? "" : rateLimited ? "GitHub asked QueueCanary to slow down" : issue switch
             {
                 "" or "Reconnecting" => "Connecting to GitHub",
-                "Rate limited" => "GitHub asked QueueCanary to slow down",
                 _ => $"Can't reach GitHub: {issue}"
             },
             Today = (int)new DateTimeOffset(local.Date, local.Offset).ToUnixTimeSeconds(),

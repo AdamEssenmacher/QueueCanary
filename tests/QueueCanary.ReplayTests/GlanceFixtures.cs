@@ -370,6 +370,7 @@ internal static partial class ProfileFixtures
         Check(session.Bird.Current.Mood == Mood.Failed, "With the popover closed, the next failure is news");
         await SavedWaits();
         await UnreadableHistory();
+        await RateLimits();
         Console.WriteLine("PASS the bird through a session: failures, opening, reruns, restarts, lost connections and long waits");
     });
 
@@ -396,6 +397,55 @@ internal static partial class ProfileFixtures
         Check(session.Bird.Current.Mood == Mood.Working, "Cleared waits no longer do");
         session.Stop();
     });
+
+    // A rate limit is named for as long as it is why nothing is current, whatever the issue line adds to it.
+    private static async Task RateLimits()
+    {
+        const string slow = "GitHub asked QueueCanary to slow down";
+        var clock = new MemoryClock();
+        var api = new MemoryApi(clock) { Runs = [new(1, "main", "success", Updated: clock.Seconds - 900)] };
+        var settings = ProfileStore.InMemory();
+        settings.Save(settings.Load(Original)! with { Watched = ["oahu", "AdamE.Firestore.Peerless"] });
+        var session = new MonitorSession(settings, source: api, timeProvider: clock);
+        session.SetLive(true);
+        await QuietSession(session);
+        async Task Refresh(int after) { clock.Advance(after); session.Refresh(true); await QuietSession(session); }
+        bool Slow() => session.Bird.Current is { Mood: Mood.Offline, Label: "QueueCanary. " + slow } && session.Summary.Current.Note == slow;
+        string Seen() => $"{session.Bird.Current.Label} ({session.Connection.Current.Issue})";
+
+        api.WatchedFailure = api.OtherFailure = "Rate limited";
+        await Refresh(30);
+        Check(session.Connection.Current.Issue.Contains(" · Rate limited") && Slow(), $"Every repository was rate limited: {Seen()}");
+        session.Suspend();
+        session.Resume();
+        Check(Slow(), $"Waking during the pause: {Seen()}");
+        await Refresh(30);
+        Check(session.Connection.Current.Issue == "Rate limited" && Slow(), $"Refreshing during the pause reads nothing: {Seen()}");
+        api.OtherFailure = "GitHub timed out";
+        await Refresh(301);
+        Check(session.Bird.Current.Label.StartsWith("QueueCanary. Can't reach GitHub: "), $"A rate limit isn't the whole story: {Seen()}");
+        api.OtherFailure = null;
+        await Refresh(301);
+        Check(session.Bird.Current.Mood == Mood.Quiet && session.Summary.Current.Note == "Couldn't check OAHU", $"One repository answered: {Seen()}");
+        session.Suspend();
+        session.Resume();
+        Check(Slow(), $"Nothing is current after waking, and the only failed read was rate limited: {Seen()}");
+        // The repository that was limited leaves the watchlist, and the pause stays.
+        session.ToggleProject("GoogleApisForiOSComponents");
+        session.ToggleProject("oahu");
+        session.ToggleProject("AdamE.Firestore.Peerless");
+        Check(session.Projects.Items.Count(p => p.Watched) == 1 && Slow(), $"The pause outlasts the repository that caused it: {Seen()}");
+        api.WatchedFailure = null;
+        await Refresh(301);
+        Check(session.Bird.Current.Mood == Mood.Quiet && session.Summary.Current.Note != slow, $"Reading again: {Seen()}");
+        api.LoginFailure = new FeedException("Rate limited");
+        await Refresh(30);
+        Check(Slow(), $"The login check was rate limited: {Seen()}");
+        api.LoginFailure = new FeedException("GitHub timed out");
+        await Refresh(600);
+        Check(session.Bird.Current.Label == "QueueCanary. Can't reach GitHub: GitHub timed out", $"A later failure replaces it: {Seen()}");
+        session.Stop();
+    }
 
     // A database that can't be read must not silence the bird.
     private static Task UnreadableHistory() => WithDatabase(async path =>
