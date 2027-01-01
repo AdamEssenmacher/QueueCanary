@@ -104,6 +104,51 @@ internal static partial class ProfileFixtures
         }
     }
 
+    // Each reread delays a watched refresh, so a run the list just confirmed needs none.
+    private static Task ListedRuns() => WithDatabase(async path =>
+    {
+        var clock = new MemoryClock();
+        int start = clock.Seconds;
+        var api = new MemoryApi(clock) { Listed = true };
+        var settings = ProfileStore.InMemory();
+        var session = new MonitorSession(settings, key => new UsageStore(path, key), source: api, timeProvider: clock);
+        long[] older = [.. Enumerable.Range(1, 12)], recent = [21, 22, 23];
+        api.Runs = [.. older.Select(id => new ApiRun(id, $"b{id}", id % 2 == 0 ? "failure" : "cancelled", Updated: start - 7200)),
+            .. recent.Select(id => new ApiRun(id, $"b{id}", "failure", Updated: start - 60)), new(30, "main", null)];
+        api.Hidden.UnionWith([.. older, .. recent]);
+        int Reads(long[] ids) => ids.Sum(api.Reads);
+        async Task Refresh(int after) { clock.Advance(after); session.Refresh(true); await QuietSession(session); }
+        string? Status(string branch) => session.Changes.Items.SingleOrDefault(c => c.Branch == branch)?.Status;
+
+        session.SetLive(true);
+        await QuietSession(session);
+        Check(Status("b2") == "Failed" && Status("b21") == "Failed", "List the missed failures");
+        for (int i = 0; i < 6; i++) await Refresh(30);
+        Check(Reads(older) + Reads(recent) == 0, "Do not reread what the list just confirmed");
+        for (int i = 0; i < 4; i++) await Refresh(150);
+        Check(Reads(older) == 0 && recent.All(id => api.Reads(id) == 1), "Recent failures are reread after ten minutes, older ones are not");
+
+        // Reruns nobody watched. The next list finds the one that failed again, and no longer confirms the deleted run.
+        api.Runs = api.Runs.Select(r => r.Id == 2 ? r with { Attempt = 2, Conclusion = "success", Updated = clock.Seconds } : r).ToArray();
+        api.Deleted.Add(4);
+        int lists = api.Lists;
+        await Refresh(3601 - (clock.Seconds - start));
+        Check(api.Lists > lists && Status("b2") == "Passed", "The hourly list finds a rerun");
+        int reads = Reads(older);
+        Check(reads <= 5, "At most one round of rereads comes before the hourly list");
+        for (int i = 0; i < 4; i++) await Refresh(30);
+        Check(Status("b4") == null && Reads(older) - reads <= 1, "Reread only what the list did not confirm");
+
+        // Without a list, they still get their turn.
+        api.ListFailure = "GitHub timed out";
+        reads = Reads(older);
+        await Refresh(3601);
+        for (int i = 0; i < 3; i++) await Refresh(30);
+        Check(Reads(older) - reads >= 10, "Older failures are reread hourly when the list fails");
+        session.Stop();
+        Console.WriteLine("PASS listing missed runs spares watched refreshes from rereading them");
+    });
+
     private static Task MissedRuns() => WithDatabase(async path =>
     {
         var clock = new MemoryClock();
@@ -203,10 +248,10 @@ internal static partial class ProfileFixtures
         await asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Check(Row(session, "vanished") != null, "It appears before its jobs load");
         api.Deleted.Add(8);
-        clock.Advance(30);
+        clock.Advance(601);
         session.Refresh(true);
         await Settled(session);
-        Check(Row(session, "vanished") == null, "The next refresh finds it deleted");
+        Check(Row(session, "vanished") == null, "The ten-minute reread finds it deleted");
         api.Hold = null;
         held.SetResult();
         await QuietSession(session);

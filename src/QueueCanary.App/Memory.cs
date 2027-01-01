@@ -165,9 +165,10 @@ public sealed partial class MonitorSession
         m.Project.Id.Equals(project.Id, StringComparison.OrdinalIgnoreCase));
 
     // A saved failure may since have been rerun or deleted, and GitHub's recent runs may never mention it again.
+    // After its first hour, a run is reread only if the hourly list did not confirm it.
     private ProjectSample WithRechecks(ProjectSample source) => source with {
         Recheck = Shown(source.Project).Select(m => m.Run).Where(r => r.Unsuccessful &&
-            Now - rechecked.GetValueOrDefault(r.Id) >= RecheckSeconds).ToArray()
+            Now - rechecked.GetValueOrDefault(r.Id) >= (Now - r.Finished < CatchUpSeconds ? RecheckSeconds : CatchUpSeconds)).ToArray()
     };
 
     /// Add the last day's finished work to a live sample. The live sample always wins.

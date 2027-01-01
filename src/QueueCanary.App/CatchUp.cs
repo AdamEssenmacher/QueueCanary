@@ -69,7 +69,7 @@ public sealed partial class MonitorSession
             await CheckBudget(account, token);
             if (due.Length > 0)
             {
-                int from = Now - HistoryAnalysis.Retention;
+                int began = Now, from = began - HistoryAnalysis.Retention;
                 var lists = await ReadVerified(account, () => ReadEach(due, p => feed.FinishedSinceAsync(p, from, token), token),
                     polling.PauseDiscovery, token);
                 listing = [];
@@ -77,7 +77,12 @@ public sealed partial class MonitorSession
                 {
                     if (runs == null) continue;
                     caughtUp[BaselineKey(project)] = Now;
-                    foreach (var run in runs.Where(r => r.Finished > 0 && !deleted.Contains(r.Id))) Keep(new(project, run, []));
+                    foreach (var run in runs.Where(r => r.Finished > 0 && !deleted.Contains(r.Id)))
+                    {
+                        Keep(new(project, run, []));
+                        // The list just confirmed it, so watched refreshes need not reread it yet.
+                        if (run.Unsuccessful) rechecked[run.Id] = Math.Max(began, rechecked.GetValueOrDefault(run.Id));
+                    }
                 }
                 SaveCaughtUp();
             }
