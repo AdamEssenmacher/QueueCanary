@@ -4,11 +4,12 @@ Version 2, written 1 January 2027 against QueueCanary at `a6458ab` (branch `clau
 
 Contents: 0 Ground rules · 1 Contracts · 2 Shared logic · 3 Host seam · 4 Screens per front end · 5 Pull request stack · 6 Open risks, objections not taken, what was checked.
 
-**Decided after this version was written.** These three points override the text below where they differ.
+**Decided after this version was written.** These four points override the text below where they differ.
 
 1. **CI.** A stacked pull request (base `claude/**`) runs only the Linux replay job. The macOS job runs for pull requests into `main` and for manual runs, because the Mac runners are the owner's own machines. For a stacked pull request the Mac smoke test is run locally and its result is stated in the pull request.
 2. **OAHU's all-hosts branch is named `hosts`**, not `all-hosts`. It exists and carries the Swift, Kotlin, Vala and Qt emitters in one tree. Where this file asks for one checkout per OAHU branch to run the emitters, one pinned checkout of `hosts` is preferred. The submodule `external/oahu` stays pinned where it is until pull request 37.
 3. **This file is committed as `docs/end-state.md`**, without the scratch path that section 6.3 named.
+4. **The free-up number is dropped** (owner's decision, 1 January 2027). No surface shows "One usually frees up in about Nm.". `GlanceFoot` has no `Line`, and section 1.4 is corrected to say so. Sections 2.3.2 and 5.1 still describe the hint for causes 8 and 9; pull request `causes` removes it there and from the code.
 
 ---
 
@@ -239,7 +240,7 @@ public interface IGlance
 public sealed record GlanceItem(string Key, GlanceSection Section, string Header, string Title, string Subtitle, string Time,
     string Problem, string Reason, string Hint, CauseKind Cause, string Url, ChangeStatus Status, bool Mine,
     Glyph Glyph, Tone Tone, BellState Bell, OahuList<ActionOffer> Offers) : IOahuKeyed;
-public sealed record GlanceFoot(string Folded, string Empty, string Line, OahuList<Meter> Meters);
+public sealed record GlanceFoot(string Folded, string Empty, OahuList<Meter> Meters);
 ```
 
 | Member | Serves | Today | Demo replay |
@@ -247,7 +248,6 @@ public sealed record GlanceFoot(string Folded, string Empty, string Line, OahuLi
 | `Bird`, `Status`, `Advisory`, `Demo` | Same objects as the shell's, so a popover needs no shell | — | As 1.3 |
 | `Items` | Rows: Needs you, Waiting, Failed, Running, Folded | `Attention` (`PopoverRow`: `Section` and `Status` are strings; no cause, glyph, tone, bell or offers) | See 1.12 |
 | `Foot.Folded`, `Foot.Empty` | Folded line; text when no rows | `Summary.Folded`, `Summary.Empty` | "1 passed today" from 57; never empty |
-| `Foot.Line` | Footer sentence: "One usually frees up in about 5m." | The waiting row's `Hint` only | Set while the Macs are full |
 | `Foot.Meters` | Footer meters: Macs, hosted total, then pools with a limit | `Summary.Macs`, `Summary.Total`, `Snapshot.MacRunning/MacLimit` | "4 of 5 Macs" then "Full" from 15; "7 of 20 total" then 8 |
 | `Shown` | A stand-alone glance is on screen: its failures count as seen | `MonitorSession.SetWatching`, called by the Mac host | Clears the red bird |
 | `See` | Opened on GitHub, so seen | `SeeChange` | |

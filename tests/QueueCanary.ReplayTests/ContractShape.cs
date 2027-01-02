@@ -1,10 +1,12 @@
 using System.Reflection;
+using System.Text.RegularExpressions;
 using AdamE.Oahu;
 using QueueCanary.App;
 using QueueCanary.Core;
 
 /// The contract shape limits of docs/end-state.md, section 0 rule 5, read back from the eight contracts by reflection.
 /// OAHU's analyzer judges what OAHU allows. These are the narrower limits QueueCanary sets so every emitter accepts the contracts.
+/// Section 1 of that file shows the contracts as C#. The check also fails when that text and the code stop saying the same.
 [ReplayFixture]
 internal static class ContractShape
 {
@@ -42,7 +44,7 @@ internal static class ContractShape
     private static void Twice(IEnumerable<string> names, string where, List<string> faults) =>
         faults.AddRange(names.GroupBy(Fold).Where(group => group.Count() > 1).Select(group => $"{where} has the name {group.First()} twice, ignoring case and underscores"));
 
-    private sealed record Shape(List<string> Faults, int Streams, int Methods);
+    private sealed record Shape(List<string> Faults, int Streams, int Methods, HashSet<Type> Types);
 
     /// Every broken rule, as one sentence each, and the number of streams and methods read.
     private static Shape Read(Type[] contracts, string[] records, string[] enums, Type[] grouped, Type[] flat)
@@ -147,7 +149,47 @@ internal static class ContractShape
         var names = contracts.Select(contract => contract.Name[1..]).Concat(types.Select(type => type.Name)).ToArray();
         faults.AddRange(names.Where(name => Banned(TypeWords, name)).Distinct().Select(name => $"{name} is the name of a type some toolkit's screen file has in scope"));
         Twice(names, "The set of contracts and their types", faults);
-        return new(faults, streams, methods);
+        return new(faults, streams, methods, types);
+    }
+
+    private static void Refused(Shape shape, string[] expected, string description) =>
+        Check(shape.Faults.Order(StringComparer.Ordinal).SequenceEqual(expected.Order(StringComparer.Ordinal)),
+            description + ":\n" + string.Join("\n", shape.Faults.Except(expected).Select(fault => "+ " + fault).Concat(expected.Except(shape.Faults).Select(fault => "- " + fault))));
+
+    /// A type's name as the contracts write it.
+    private static string Name(Type type) =>
+        type == typeof(void) ? "void" : type == typeof(string) ? "string" : type == typeof(int) ? "int" : type == typeof(bool) ? "bool" : type == typeof(long) ? "long"
+        : type.IsGenericType ? $"{type.Name[..type.Name.IndexOf('`')]}<{string.Join(", ", type.GetGenericArguments().Select(Name))}>" : type.Name;
+
+    private static string Values(MethodBase method) => string.Join(", ", method.GetParameters().Select(value =>
+        $"{Name(value.ParameterType)} {value.Name}{(value.HasDefaultValue ? $" = {value.DefaultValue}".ToLowerInvariant() : "")}"));
+
+    /// A contract, a record or an enum as section 1 must show it, members in the order declared, with one space for any white space.
+    private static string Declared(Type type)
+    {
+        if (type.IsEnum) return $"{type.Name} {{ {string.Join(", ", Enum.GetNames(type))} }}";
+        if (!type.IsInterface)
+            return $"public sealed record {type.Name}({Values(type.GetConstructors().Single())}){(typeof(IOahuKeyed).IsAssignableFrom(type) ? " : IOahuKeyed" : "")};";
+        var streams = type.GetProperties().Select(stream => (stream.GetMethod!.MetadataToken, Text: $"{Name(stream.PropertyType)} {stream.Name} {{ get; }}"));
+        var calls = type.GetMethods().Where(method => !method.IsSpecialName)
+            .Select(method => (method.MetadataToken, Text: $"{Name(method.ReturnType)} {method.Name}({Values(method)});"));
+        return $"[OahuContract] public interface {type.Name} {{ {string.Join(" ", streams.Concat(calls).OrderBy(member => member.MetadataToken).Select(member => member.Text))} }}";
+    }
+
+    /// The declarations that a text does not show as the code has them.
+    private static string[] Unshown(string text, IEnumerable<Type> types) =>
+        [.. types.Select(Declared).Where(declared => !text.Contains(declared, StringComparison.Ordinal)).Order(StringComparer.Ordinal)];
+
+    /// Section 1 of docs/end-state.md, found above the folder the test runs from.
+    private static string SectionOne()
+    {
+        var folder = new DirectoryInfo(AppContext.BaseDirectory);
+        while (folder is not null && !File.Exists(Path.Combine(folder.FullName, "docs", "end-state.md"))) folder = folder.Parent;
+        Check(folder is not null, "docs/end-state.md is in a folder above the replay's own");
+        string text = File.ReadAllText(Path.Combine(folder!.FullName, "docs", "end-state.md"));
+        int from = text.IndexOf("\n## 1. Contracts", StringComparison.Ordinal), to = text.IndexOf("\n## 2. ", StringComparison.Ordinal);
+        Check(from >= 0 && to > from, "docs/end-state.md has a section 1 and then a section 2");
+        return Regex.Replace(text[from..to], @"\s+", " ");
     }
 
     public static void Run()
@@ -172,6 +214,7 @@ internal static class ContractShape
             "ISettings.Draft is not a state, a keyed list or events",
             "ISettings.Maybe is nullable",
             "ISettings.Changed can be set",
+            "Pair has the name Note twice, ignoring case and underscores",
             "Row.ID is a field named Id; rows use Key",
             "Row.Note is nullable",
             "Row.Ratio has the type Double, which no contract carries",
@@ -181,6 +224,7 @@ internal static class ContractShape
             "Label has the name Two_Words twice, ignoring case and underscores",
             "ISettings.Delete is a method name an emitter refuses",
             "ISettings.GetRows is Get or Set plus a stream's name",
+            "ISettings.SetPlain is Get or Set plus a stream's name",
             "ISettings.Count returns a value",
             "ISettings.Two takes more than one value",
             "ISettings.Hint takes a nullable value",
@@ -194,15 +238,37 @@ internal static class ContractShape
             "Label is the name of a type some toolkit's screen file has in scope",
             "The set of contracts and their types has the name Settings twice, ignoring case and underscores",
         ];
-        Check(broken.Faults.Order(StringComparer.Ordinal).SequenceEqual(expected.Order(StringComparer.Ordinal)),
-            "A sample that breaks every rule is refused for each, and for nothing else:\n" + string.Join("\n", broken.Faults.Except(expected).Select(fault => "+ " + fault)
-                .Concat(expected.Except(broken.Faults).Select(fault => "- " + fault))));
+        Refused(broken, expected, "A sample that breaks every rule is refused for each, and for nothing else");
+
+        // Every word of the three lists must be refused by name: as an enum member, as a stream, as a method and as a type.
+        string[] members = Enum.GetNames<Words.Kinds>();
+        string[] streams = [.. typeof(Words.IStreams).GetProperties().Select(stream => stream.Name)];
+        string[] calls = [.. typeof(Words.IMethods).GetMethods().Select(method => method.Name)];
+        string[] types = [.. typeof(Words.Every).GetProperties().Select(field => field.PropertyType.Name)];
+        Check((members.Length, streams.Length, calls.Length, types.Length) == (4, 17, 17, 19)
+            && (EnumWords.Length, MemberWords.Length, TypeWords.Length) == (4, 17, 19),
+            $"Rule 5 bans 4 member names, 17 stream and method names and 19 type names, and the sample declares each: {EnumWords.Length} {MemberWords.Length} {TypeWords.Length}, "
+            + $"{members.Length} {streams.Length} {calls.Length} {types.Length}");
+        Refused(Read([typeof(Words.IStreams), typeof(Words.IMethods)], [], [], [], []),
+        [
+            .. members.Select(word => $"Kinds.{word} is a member name an emitter refuses"),
+            .. streams.Select(word => $"IStreams.{word} is a stream name an emitter refuses"),
+            .. calls.Select(word => $"IMethods.{word} is a method name an emitter refuses"),
+            .. types.Select(word => $"{word} is the name of a type some toolkit's screen file has in scope"),
+        ], "A sample that uses every banned word is refused for each, and for nothing else");
+
+        // The contracts were copied from section 1 of the specification. The two must keep saying the same.
+        string[] unshown = Unshown(SectionOne(), Eight.Concat(shape.Types));
+        Check(unshown.Length == 0, "Section 1 of docs/end-state.md shows every contract, record and enum as the code declares it. It does not show:\n" + string.Join("\n", unshown));
+        Check(Unshown("public sealed record Bare(string Key) : IOahuKeyed; public sealed record Headed(string Key) : IOahuKeyed;", [typeof(Bare), typeof(Headed)])
+            .SequenceEqual(["public sealed record Headed(string Key, string Header) : IOahuKeyed;"]), "A record that a text shows with other fields is named");
         Console.WriteLine("PASS contract shape");
     }
 
     private enum Label { None, Two_Words, TwoWords }
     private record Loose(string Text);
     private sealed record Settings(string Text);
+    private sealed record Pair(string Note, string note_);
     private sealed record Row(string Key, string ID, string? Note, double Ratio, long Big, int[] Many, Label Kind) : IOahuKeyed;
     private sealed record Bare(string Key) : IOahuKeyed;
     private sealed record Headed(string Key, string Header) : IOahuKeyed;
@@ -218,12 +284,56 @@ internal static class ContractShape
         IOahuKeyedList<Bare> Plain { get; }
         IOahuKeyedList<Headed> Titled { get; }
         IOahuState<bool> rows_ { get; }
+        IOahuState<Pair> Both { get; }
         void Delete();
         void GetRows();
+        void SetPlain();
         int Count();
         void Two(string first, string second);
         void Hint(string? text);
         void Take(Settings value);
         void Choose(Label label);
+    }
+    /// The three word lists again, as declarations: an enum member, a stream, a method and a type for every word.
+    /// A word that leaves a list is then missed by name, and a word that joins one must be declared here too.
+    private static class Words
+    {
+        public enum Kinds { None, Name, Entries, Ordinal }
+
+        public sealed record Section; public sealed record Label; public sealed record Link; public sealed record State; public sealed record Text;
+        public sealed record Color; public sealed record List; public sealed record Table; public sealed record Menu; public sealed record Button;
+        public sealed record Group; public sealed record Action; public sealed record Settings; public sealed record Banner; public sealed record Bar;
+        public sealed record Timeline; public sealed record Frame; public sealed record Metric; public sealed record TrendChart;
+        public sealed record Every(Section Section, Label Label, Link Link, State State, Text Text, Color Color, List List, Table Table, Menu Menu,
+            Button Button, Group Group, Action Action, Settings Settings, Banner Banner, Bar Bar, Timeline Timeline, Frame Frame, Metric Metric,
+            TrendChart TrendChart);
+
+        // The first two streams also carry the types and the enum, so that the check reads them.
+        public interface IStreams
+        {
+            IOahuState<Every> Class { get; }
+            IOahuState<Kinds> Notify { get; }
+            IOahuState<int> Wait { get; }
+            IOahuState<int> Equals { get; }
+            IOahuState<int> Clone { get; }
+            IOahuState<int> Get { get; }
+            IOahuState<int> Set { get; }
+            IOahuState<int> Parent { get; }
+            IOahuState<int> Children { get; }
+            IOahuState<int> Event { get; }
+            IOahuState<int> Property { get; }
+            IOahuState<int> Self { get; }
+            IOahuState<int> Guard { get; }
+            IOahuState<int> Default { get; }
+            IOahuState<int> Open { get; }
+            IOahuState<int> Delete { get; }
+            IOahuState<int> New { get; }
+        }
+
+        public interface IMethods
+        {
+            void Class(); void Notify(); void Wait(); void Equals(); void Clone(); void Get(); void Set(); void Parent(); void Children();
+            void Event(); void Property(); void Self(); void Guard(); void Default(); void Open(); void Delete(); void New();
+        }
     }
 }
