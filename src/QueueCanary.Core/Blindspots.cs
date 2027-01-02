@@ -3,7 +3,8 @@ namespace QueueCanary.Core;
 /// What this device and this sign-in are, for the account of what QueueCanary cannot see.
 /// The first six describe the device. Cli: the GitHub CLI can exist here (a desktop or the terminal). Token: signed in with a pasted token.
 /// Background: the process keeps checking with nothing on screen. Browser: it runs in a browser tab. Tray: it has an icon outside its window.
-/// Notices: a notification can be posted now, so the platform has them and they are not turned off for QueueCanary.
+/// Notices: false only when the user has turned notifications off for QueueCanary, which the system reports as denied. Not asked yet,
+/// granted, and a platform that has none or reports nothing back all pass true; AlertNote then gives the device's own sentence.
 /// The rest describe the readings. SelfHosted: a job on a self-hosted runner has been seen. OtherOwners: a repository of another owner is read.
 /// Private: a repository is known to be out of reach. Unwatched: how many repositories are not watched. StatusFeed: GitHub's status page is read.
 /// Demo: the demo is showing, so nothing is read from GitHub.
@@ -19,6 +20,7 @@ public static class Blindspots
 
     /// All thirteen. Now is true when the entry is about this device or these readings at this moment, and those come first.
     /// An entry that is true of every device at every moment (polling, limits, logs, approvals, concurrency) never has Now.
+    /// The demo reads nothing, so it marks only what its readings show, and notifications when they are turned off.
     public static (string Key, string Title, string Detail, bool Now)[] All(BlindInput input) =>
         [.. Keys.Select(key => One(key, input)).OrderBy(entry => entry.Now ? 0 : 1)];
 
@@ -49,9 +51,10 @@ public static class Blindspots
         "private" => (key, "Repositories it can't read",
             $"Repositories your {(input.Token ? "token" : "sign-in")} cannot read are invisible: they show no jobs and count toward nothing.",
             !input.Demo && (input.Token || input.Private)),
+        // Marked only when turned off, also in the demo: its alerts are posted on this device like any other.
         "notices" => (key, "Notifications", input.Notices
-            ? "If notifications are turned off for QueueCanary, alerts show only inside the app."
-            : "Notifications are off or not available on this device, so alerts show only inside the app.", !input.Notices),
+            ? "Where notifications are turned off for QueueCanary, or the device has none, alerts show only inside the app."
+            : "Notifications are turned off for QueueCanary, so alerts show only inside the app.", !input.Notices),
         // What another device does cannot be known from here, so this is never marked.
         _ => (key, "Other devices",
             "QueueCanary on another device or in another browser alerts on its own and draws on the same hourly request allowance. Nothing is shared between them.",
@@ -69,9 +72,10 @@ public static class Blindspots
     private static string Unwatched(int count) =>
         (count <= 0 ? "Repositories that are not watched are" : count == 1 ? "1 repository is not watched. It is"
             : $"{count} repositories are not watched. They are")
-        + " checked about every ten minutes, so their jobs can show late.";
+        + $" checked about every ten minutes, so {(count == 1 ? "its" : "their")} jobs can show late.";
 
     /// One sentence on how alerts reach this device, or "" when nothing limits them: a desktop with notifications on.
+    /// The first sentence is only for notifications the user turned off, so it is never shown before the user was asked.
     public static string AlertNote(BlindInput input) =>
         !input.Notices ? "Notifications are off for QueueCanary in system settings."
         : input.Browser ? "Alerts arrive only while this tab is open."

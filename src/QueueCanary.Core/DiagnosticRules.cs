@@ -19,9 +19,13 @@ public static class DiagnosticRules
     // Each part is cut to a length, so the report stays small enough to paste whatever a caller hands in.
     private const int Entries = 20, EntryLength = 200, FieldLength = 80;
     private const string Removed = "[token removed]";
-    // GitHub's token forms: the prefixed ones, fine-grained ones, and the 40 hexadecimal characters of older tokens.
-    // A commit hash has that last form and is removed with them; the report loses nothing it needs.
-    private static readonly Regex Token = new(@"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?<![0-9A-Za-z])[0-9A-Fa-f]{40}(?![0-9A-Za-z])",
+    // GitHub's token forms: the prefixed ones (36 characters after ghp_, gho_, ghu_, ghs_ or ghr_), fine-grained ones (82 after
+    // github_pat_), and the 40 hexadecimal characters of older tokens. A commit hash has that last form and is removed with them.
+    // A prefix with less after it is removed as well, with the word on the next line when a line break follows, because a token
+    // wrapped by a line break would otherwise print as two halves. A short start must begin a word, so "laughs_loudly" stays;
+    // 20 characters or more after a prefix are removed anywhere.
+    private static readonly Regex Token = new(@"gh[pousr]_[A-Za-z0-9]{36,}|(?<![0-9A-Za-z])gh[pousr]_[A-Za-z0-9]*(?:\r?\n[A-Za-z0-9]+)?|gh[pousr]_[A-Za-z0-9]{20,}"
+        + @"|github_pat_(?:[A-Za-z0-9_]{82,}|[A-Za-z0-9_]*(?:\r?\n[A-Za-z0-9_]+)?)|(?<![0-9A-Za-z])[0-9A-Fa-f]{40}(?![0-9A-Za-z])",
         RegexOptions.CultureInvariant);
 
     /// Seven facts: the six counters of the session, then whether history can be saved.
@@ -34,9 +38,14 @@ public static class DiagnosticRules
         ("Incomplete checks or gaps", $"{facts.Gaps}"),
         ("Queued → finished between checks", $"{facts.SkippedStarts}"),
         ("Queued → no longer visible", $"{facts.Disappeared}"),
-        ("History", store.Trim().Length == 0 ? "Saved on this device"
-            : $"Can't be saved: {store.Trim().TrimEnd('.')}. Alerts may repeat after a restart."),
+        // A reason that ends its own sentence, or was cut short, gets no second full stop.
+        ("History", Line(store) is not { Length: > 0 } reason ? "Saved on this device"
+            : $"Can't be saved: {(reason[^1] is '?' or '!' or '…' ? reason : reason.TrimEnd('.') + ".")} Alerts may repeat after a restart."),
     ];
+
+    /// One line of text: a control character, and anything else that would start a new line, becomes a space.
+    private static string Line(string text) =>
+        string.Concat(text.Select(c => char.IsControl(c) || c is '\u2028' or '\u2029' ? ' ' : c)).Trim();
 
     /// What the four statuses that are not "running" or "finished" mean.
     public static (string Title, string Detail)[] Meanings =>
@@ -55,9 +64,9 @@ public static class DiagnosticRules
         string Safe(string text, int length, bool named = false)
         {
             // Tokens go first: a name inside a token must not be replaced, or the rest of the token would no longer be recognized.
-            text = Token.Replace(text, Removed);
-            if (named) text = Replace(text, names);
-            text = string.Concat(text.Select(c => char.IsControl(c) ? ' ' : c)).Trim();
+            // They also go while a line break is still a line break, so a wrapped token is seen.
+            text = Line(Token.Replace(text, Removed));
+            if (named) text = Replace(text, names, length);
             if (text.Length <= length) return text;
             // Never end on half of a character that takes two.
             int keep = char.IsHighSurrogate(text[length - 2]) ? length - 2 : length - 1;
@@ -110,14 +119,16 @@ public static class DiagnosticRules
     }
 
     /// One pass, so a placeholder is never itself replaced. A name counts only as a whole word: "ci" inside "circle" stays.
-    private static string Replace(string text, (string Name, string Placeholder)[] names)
+    /// It stops once it has more than the characters that will be kept, so a long note costs no more than a short one.
+    private static string Replace(string text, (string Name, string Placeholder)[] names, int most)
     {
         if (names.Length == 0) return text;
-        var result = new StringBuilder(text.Length);
-        for (int at = 0; at < text.Length;)
+        var result = new StringBuilder();
+        for (int at = 0; at < text.Length && result.Length <= most;)
         {
-            var (name, placeholder) = names.FirstOrDefault(n => string.Compare(text, at, n.Name, 0, n.Name.Length, StringComparison.OrdinalIgnoreCase) == 0
-                && at + n.Name.Length <= text.Length && Edge(text, at - 1) && Edge(text, at + n.Name.Length));
+            var (name, placeholder) = !Edge(text, at - 1) ? default
+                : names.FirstOrDefault(n => string.Compare(text, at, n.Name, 0, n.Name.Length, StringComparison.OrdinalIgnoreCase) == 0
+                    && at + n.Name.Length <= text.Length && Edge(text, at + n.Name.Length));
             if (name is null) { result.Append(text[at++]); continue; }
             result.Append(placeholder);
             at += name.Length;
