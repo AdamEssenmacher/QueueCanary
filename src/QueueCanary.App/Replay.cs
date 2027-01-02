@@ -19,8 +19,11 @@ public static class Replay
 
     public static int StaleSeconds(int second) => second is >= 50 and < 57 ? second - 49 : 0;
 
+    private const int StressRun = 106;
+
     /// OAHU's two workflows share a pull request. The other projects have one change each.
-    public static IEnumerable<Workflow> Runs(IEnumerable<Job> jobs) => jobs.GroupBy(j => j.RunId).Select(g =>
+    /// The smoke test's extra push gains a pull request at 45s, which gives its change another key.
+    public static IEnumerable<Workflow> Runs(IEnumerable<Job> jobs, int second = 0) => jobs.GroupBy(j => j.RunId).Select(g =>
     {
         var job = g.First();
         bool done = g.All(j => j.Status == JobStatus.Completed);
@@ -29,7 +32,7 @@ public static class Replay
             "oahu" => ("pull_request", "Host SwiftUI screens in AppKit", 1093),
             "Plugin.Firebase" => ("pull_request", "Update the iOS sample", 412),
             "sample-tools" => ("schedule", "Nightly tools", 0),
-            "AdamE.Firestore.Peerless" => ("push", "Prepare the mobile preview", 0),
+            "AdamE.Firestore.Peerless" => ("push", "Prepare the mobile preview", job.Run == StressRun && second >= 45 ? 27 : 0),
             _ => ("push", "Refresh Maps and Places bindings", 0)
         };
         return new Workflow(job.RunId, job.Attempt, job.Run, job.Workflow, job.Branch,
@@ -61,7 +64,7 @@ public static class Replay
             for (var i = 0; i < (second >= 15 ? 83 : 84); i++)
             {
                 int slot = (i + second) % 84;
-                yield return new($"stress-{i}", Peerless, $"Fixture {i}", "Stress", "local", 106, 1,
+                yield return new($"stress-{i}", Peerless, $"Fixture {i}", "Stress", "local", StressRun, 1,
                     Runner.Linux, "ubuntu-latest", JobStatus.Completed, -900 + slot, -800 + slot);
             }
         }
