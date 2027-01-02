@@ -9,6 +9,7 @@ public interface IMonitor
     IOahuState<Snapshot> Sample { get; }
     IOahuState<bool> Expanded { get; }
     IOahuState<Destination> Destination { get; }
+    IOahuState<string> OpenedChange { get; }
     IOahuState<OahuList<Reading>> History { get; }
     IOahuKeyedList<JobRow> Jobs { get; }
     IOahuKeyedList<ChangeRow> Changes { get; }
@@ -31,6 +32,7 @@ public interface IMonitor
     void Restart();
     void OpenDashboard(string repository);
     void OpenChange(string key);
+    void CloseChange();
     void SeeChange(string key);
     void Quit();
 }
@@ -65,7 +67,6 @@ public sealed partial class MonitorSession
     public IOahuState<OahuList<Reading>> History => history;
 
 
-    public void Navigate(string repository) => destination.Set(new(destination.Current.Sequence + 1, repository));
     public void TogglePlayback() => sample.Set(sample.Current with { Playing = !sample.Current.Playing });
     public void Restart() => Seek(0);
     public void Advance() => Seek(Replay.Next(sample.Current.Second));
@@ -101,7 +102,7 @@ public sealed partial class MonitorSession
         var usage = Usage.ForOwner(rows, Replay.Owner);
         int stale = Replay.StaleSeconds(second);
         var grouped = Replay.Projects.SelectMany(p =>
-            Change.Group(p, Replay.Runs(rows.Where(j => j.Project == p)), rows.Where(j => j.Project == p), Replay.Owner)).ToArray();
+            Change.Group(p, Replay.Runs(rows.Where(j => j.Project == p), second), rows.Where(j => j.Project == p), Replay.Owner)).ToArray();
         var links = Link(grouped);
         jobs.Reconcile(rows.Select(j => ToRow(j, links.GetValueOrDefault((j.Project, j.RunId)))));
         changes.Reconcile(grouped.OrderBy(c => c.Status).Select(c => ToRow(c, c.Project.Id, stale > 0)));
@@ -120,6 +121,7 @@ public sealed class MonitorViewModel(MonitorSession session, IOahuState<Snapshot
     public IOahuState<Snapshot> Sample => sample;
     public IOahuState<bool> Expanded { get; } = new StateSource<bool>(expanded);
     public IOahuState<Destination> Destination => session.Destination;
+    public IOahuState<string> OpenedChange => session.OpenedChange;
     public IOahuState<OahuList<Reading>> History => session.History;
     public IOahuKeyedList<JobRow> Jobs => session.Jobs;
     public IOahuKeyedList<ChangeRow> Changes => session.Changes;
@@ -151,6 +153,7 @@ public sealed class MonitorViewModel(MonitorSession session, IOahuState<Snapshot
         session.OpenChange(key);
         show();
     }
+    public void CloseChange() => session.CloseChange();
     public void SeeChange(string key) => session.SeeChange(key);
     public void Quit() => quit();
 }

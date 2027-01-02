@@ -209,6 +209,28 @@ public sealed partial class AppDelegate
             // Swift then picks "All jobs" in the sidebar and checks that the change's filter goes.
             session.OpenChange(session.Attention.Items[0].Key);
             await Task.Delay(350);
+            Check(session.OpenedChange.Current == "", "Picking All jobs in the window leaves the change");
+            // Closed and reopened from the Dock, the window must not return to it. Swift says where it opens.
+            dashboard!.Close();
+            await Task.Delay(100);
+            CheckScreens(0);
+            session.Restart();
+            Check(ApplicationShouldHandleReopen(app, false), "Dock reopen after leaving a change");
+            await Task.Delay(400);
+            CheckScreens(1);
+            // The fixture's push gains a pull request at 45s. Swift checks that the window still lists its jobs.
+            string pushed = session.Changes.Items.Single(c => c.Branch == "local").Key;
+            session.OpenChange(pushed);
+            await Task.Delay(150);
+            for (int i = 0; i < 3; i++)
+            {
+                session.Advance();
+                await Task.Delay(40);
+            }
+            string followed = session.OpenedChange.Current;
+            Check(session.Sample.Current.Second == 45 && followed != pushed && session.Changes.Items.All(c => c.Key != pushed) &&
+                session.Jobs.Items.Count(j => j.ChangeKey == followed) == 83, $"The open change follows its runs: {followed}");
+            await Task.Delay(250);
             dashboard!.Close();
             await Task.Delay(100);
             CheckScreens(0);

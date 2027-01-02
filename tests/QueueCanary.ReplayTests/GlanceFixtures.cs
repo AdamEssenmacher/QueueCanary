@@ -181,6 +181,19 @@ internal static class GlanceFixtures
             { Subtitle: "Peerless #7 · iOS failed" } blamed && blamed.Url == real.Url, "Link to the job that failed the change, not a tolerated one");
         Check(See([Run(1, "pending")]).Rows.Single() is { Section: GlanceSection.Waiting, Reason: "Waiting for an earlier run." }, "Held behind another run");
         Check(See([Run(1, "queued")]).Rows.Single().Reason.StartsWith("GitHub hasn't put this in line"), "A run without jobs isn't blamed on runners");
+        // A re-run keeps the time its first attempt was created, which says nothing about this wait.
+        Workflow again = Run(1, "pending", attempt: 2, started: 2 * Day), recent = Run(2, "pending", branch: "b", pull: 8, started: 600);
+        var rerun = See([again, recent]);
+        Check(rerun.Rows.Select(r => (r.Subtitle, r.Time)).SequenceEqual([("Peerless #8", "10m"), ("Peerless #7", "")]) && rerun.Bird.Mood == Mood.Working,
+            $"A re-run held behind another run shows no time and sorts after the waits that are known: {string.Join(", ", rerun.Rows.Select(r => $"{r.Subtitle} {r.Time}"))}");
+        Check(See([again with { Status = "queued" }, recent]).Rows[^1] is { Subtitle: "Peerless #7", Time: "" }, "Nor does one GitHub hasn't put in line");
+        Check(See([again, recent], Task(1, JobStatus.Pending, 900) with { Attempt = 2 }).Rows.Select(r => r.Time).SequenceEqual(["15m", "10m"]), "Its own jobs still say how long they have been held");
+        // Another workflow of the same change, still on its first attempt, has a time that is known.
+        var beside = See([Run(1, "pending", name: "Deploy", started: 7200), Run(3, "queued", commit: "c1", attempt: 2, started: 2 * Day), recent]);
+        Check(beside.Rows.Select(r => (r.Subtitle, r.Time)).SequenceEqual([("Peerless #7", "2h"), ("Peerless #8", "10m")]),
+            $"A re-run doesn't hide how long a first attempt beside it has been held: {string.Join(", ", beside.Rows.Select(r => $"{r.Subtitle} {r.Time}"))}");
+        Check(See([Run(1, "pending", name: "Deploy", started: 600), Run(3, result: "success", commit: "c1", attempt: 2, started: 2 * Day),
+            Run(4, result: "success", commit: "c1", name: "Lint", started: 7200)]).Rows.Single().Time == "10m", "Only runs that are still held count, whatever their attempt");
 
         var folded = See([Run(1, result: "success"), Run(2, result: "success", branch: "b", pull: 8), Run(3, result: "cancelled", branch: "c", pull: 9),
             Run(4, result: "success", branch: "d", pull: 10, ended: 41000), Run(5, actor: "someone", branch: "e", pull: 11)]);
@@ -370,6 +383,8 @@ internal static partial class ProfileFixtures
         Check(session.Bird.Current.Mood == Mood.Failed, "With the popover closed, the next failure is news");
         await SavedWaits();
         await UnreadableHistory();
+        await RateLimits();
+        await OpenedChanges();
         Console.WriteLine("PASS the bird through a session: failures, opening, reruns, restarts, lost connections and long waits");
     });
 
@@ -396,6 +411,128 @@ internal static partial class ProfileFixtures
         Check(session.Bird.Current.Mood == Mood.Working, "Cleared waits no longer do");
         session.Stop();
     });
+
+    // A rate limit is named for as long as it is why nothing is current, whatever the issue line adds to it.
+    private static async Task RateLimits()
+    {
+        const string slow = "GitHub asked QueueCanary to slow down";
+        var clock = new MemoryClock();
+        var api = new MemoryApi(clock) { Runs = [new(1, "main", "success", Updated: clock.Seconds - 900)] };
+        var settings = ProfileStore.InMemory();
+        settings.Save(settings.Load(Original)! with { Watched = ["oahu", "AdamE.Firestore.Peerless"] });
+        var session = new MonitorSession(settings, source: api, timeProvider: clock);
+        session.SetLive(true);
+        await QuietSession(session);
+        async Task Refresh(int after) { clock.Advance(after); session.Refresh(true); await QuietSession(session); }
+        bool Slow() => session.Bird.Current is { Mood: Mood.Offline, Label: "QueueCanary. " + slow } && session.Summary.Current.Note == slow;
+        string Seen() => $"{session.Bird.Current.Label} ({session.Connection.Current.Issue})";
+
+        api.WatchedFailure = api.OtherFailure = "Rate limited";
+        await Refresh(30);
+        Check(session.Connection.Current.Issue.Contains(" · Rate limited") && Slow(), $"Every repository was rate limited: {Seen()}");
+        session.Suspend();
+        session.Resume();
+        Check(Slow(), $"Waking during the pause: {Seen()}");
+        await Refresh(30);
+        Check(session.Connection.Current.Issue == "Rate limited" && Slow(), $"Refreshing during the pause reads nothing: {Seen()}");
+        // Another failure takes the message over, and the pause takes it back as soon as the login check works.
+        api.LoginFailure = new FeedException("GitHub timed out");
+        await Refresh(30);
+        api.LoginFailure = null;
+        await Refresh(30);
+        Check(session.Connection.Current.Issue == "Rate limited" && Slow(), $"The pause is still why nothing is read after a failure of another kind: {Seen()}");
+        // One repository was told to slow down, so GitHub was reached, and the pause it asked for holds back every read.
+        api.OtherFailure = "GitHub timed out";
+        await Refresh(301);
+        (bool named, string first) = (Slow(), Seen());
+        await Refresh(30);
+        Check(named && Slow(), $"A rate limit among other failures is named, and refreshing during its pause changes nothing: {first}, then {Seen()}");
+        clock.Advance(600);
+        session.Suspend();
+        session.Resume();
+        Check(session.Bird.Current.Label == "QueueCanary. Connecting to GitHub", $"Waking after the pause ended blames nothing until GitHub answers: {Seen()}");
+        await QuietSession(session);
+        api.OtherFailure = null;
+        await Refresh(301);
+        Check(session.Bird.Current.Mood == Mood.Quiet && session.Summary.Current.Note == "Couldn't check OAHU", $"One repository answered: {Seen()}");
+        session.Suspend();
+        session.Resume();
+        Check(Slow(), $"Nothing is current after waking, and the only failed read was rate limited: {Seen()}");
+        // The repository that was limited leaves the watchlist, and the pause stays.
+        session.ToggleProject("GoogleApisForiOSComponents");
+        session.ToggleProject("oahu");
+        session.ToggleProject("AdamE.Firestore.Peerless");
+        Check(session.Projects.Items.Count(p => p.Watched) == 1 && Slow(), $"The pause outlasts the repository that caused it: {Seen()}");
+        api.WatchedFailure = null;
+        await Refresh(301);
+        Check(session.Bird.Current.Mood == Mood.Quiet && session.Summary.Current.Note != slow, $"Reading again: {Seen()}");
+        api.LoginFailure = new FeedException("Rate limited");
+        await Refresh(30);
+        Check(Slow(), $"The login check was rate limited: {Seen()}");
+        api.LoginFailure = null;
+        clock.Advance(600);
+        session.SetLive(true);
+        Check(session.Bird.Current.Label == "QueueCanary. Connecting to GitHub", $"Starting over forgets the rate limit: {Seen()}");
+        await QuietSession(session);
+        api.LoginFailure = new FeedException("GitHub timed out");
+        await Refresh(600);
+        Check(session.Bird.Current.Label == "QueueCanary. Can't reach GitHub: GitHub timed out", $"A later failure replaces it: {Seen()}");
+        session.Stop();
+    }
+
+    // The window shows one change's jobs, and the session says which change that is.
+    private static async Task OpenedChanges()
+    {
+        var clock = new MemoryClock();
+        var api = new MemoryApi(clock) { Runs = [new(1, "topic", "success", Updated: clock.Seconds - 900), new(2, "main", null)] };
+        var settings = ProfileStore.InMemory();
+        settings.Save(settings.Load(Original)! with { Watched = ["oahu"] });
+        var session = new MonitorSession(settings, source: api, timeProvider: clock);
+        session.SetLive(true);
+        await QuietSession(session);
+        async Task Refresh() { clock.Advance(30); session.Refresh(true); await QuietSession(session); }
+        int Listed() => session.Jobs.Items.Count(j => j.ChangeKey == session.OpenedChange.Current);
+
+        string pushed = session.Changes.Items.Single(c => c.Branch == "main").Key;
+        session.OpenChange(pushed);
+        var route = session.Destination.Current;
+        Check(pushed.Contains("/push/main/") && session.OpenedChange.Current == pushed && Listed() == 1, $"A push is open: {pushed}");
+        // GitHub names the pull request on a push's run once its branch has one, and the run joins that change.
+        api.Runs = api.Runs.Select(r => r.Id == 2 ? r with { Pull = 5 } : r).ToArray();
+        await Refresh();
+        Check(session.Changes.Items.All(c => c.Key != pushed) && session.OpenedChange.Current.Contains("/pull/") && Listed() == 1,
+            $"The window keeps a push's jobs when its branch gains a pull request: {session.OpenedChange.Current}");
+        Check(session.Destination.Current == route, "Following a change isn't going somewhere else");
+        api.Finish(2, "success");
+        await Refresh();
+        Check(session.OpenedChange.Current.Contains("/pull/") && Listed() == 1, "It stays open once it finishes");
+
+        // A window that opens later shows what the session says, so the session must know when a change is left.
+        string key = session.OpenedChange.Current;
+        session.CloseChange();
+        Check(session.OpenedChange.Current == "", "A change the user left in the window isn't reopened");
+        session.OpenChange(key);
+        session.Navigate("@find");
+        Check(session.OpenedChange.Current == key, "Find searches the open change");
+        session.Navigate("oahu");
+        Check(session.OpenedChange.Current == "", "Going anywhere else leaves it");
+        session.OpenChange("AdamEssenmacher/oahu/run/404");
+        Check(session.OpenedChange.Current == "" && session.Destination.Current.Repository == "", "A change that has just gone opens all jobs");
+        session.OpenChange(key);
+        session.Stop();
+        session.SetLive(false);
+        Check(session.OpenedChange.Current == "" && session.Destination.Current.Repository == "", "Nor does the demo reopen a change from GitHub");
+        // The demo's nightly run starts at 15s and is gone when the demo starts over.
+        session.Advance();
+        string nightly = session.Changes.Items.Single(c => c.Repository == Replay.Other.Id).Key;
+        session.OpenChange(nightly);
+        Check(session.OpenedChange.Current == nightly && session.Destination.Current.Repository == "@change/" + nightly, "The nightly run is open");
+        session.Advance();
+        Check(session.OpenedChange.Current == nightly, "It stays open while it exists");
+        session.Restart();
+        Check(session.Changes.Items.All(c => c.Key != nightly) && session.OpenedChange.Current == "" && session.Destination.Current.Repository == "",
+            $"A change that no longer exists isn't reopened: {session.OpenedChange.Current}");
+    }
 
     // A database that can't be read must not silence the bird.
     private static Task UnreadableHistory() => WithDatabase(async path =>
