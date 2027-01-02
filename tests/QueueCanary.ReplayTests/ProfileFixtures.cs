@@ -133,6 +133,8 @@ internal static partial class ProfileFixtures
         await ListedRuns();
         await LimitedLists();
         await BirdSessions();
+        await GitHubOverHttp();
+        await SessionOverHttp();
         Console.WriteLine("PASS profile migration, account switching, delayed history, stable selection and empty inventory");
     }
 

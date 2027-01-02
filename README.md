@@ -26,6 +26,8 @@ open "$HOME/Applications/QueueCanary.app"
 
 Live mode uses the active github.com account in `gh`. The app looks for GitHub CLI at `/opt/homebrew/bin/gh`, `/usr/local/bin/gh` or `/usr/bin/gh`. It runs read-only `gh api` requests. The CLI handles credentials. QueueCanary never requests a token.
 
+Phones and browsers have no GitHub CLI. For those, the shared code can also read GitHub itself over HTTPS with a token the app holds (`GitHubHttp`). It sends the token only to `api.github.com`, makes only GET requests, and reuses unchanged answers, which GitHub does not count against the hourly limit. No front end uses it yet.
+
 The local installer builds Release, checks the signature and installs into `~/Applications`. Quit QueueCanary with ⌘Q before updating. The installer keeps the previous bundle in `artifacts/previous.*`. No login item or notification permission is needed. Launching the installed app opens the live dashboard and uses your saved limits, watchlist and window frame.
 
 QueueCanary stays in the Dock and Command-Tab switcher. Choose the bird on the right side of the menu bar to see your changes and what is in their way. Click a change to list its jobs in the window. Closing the window keeps the monitor running. Click its Dock icon to reopen the dashboard.
@@ -108,7 +110,7 @@ For Rider, run `./scripts/mac.sh prepare` once and open `QueueCanary.slnx`. Repe
 
 | Command | Purpose |
 |---|---|
-| `dotnet run --project tests/QueueCanary.ReplayTests` | Check every second of the replay, owner isolation, stable keys, stale samples, controls, GitHub API fixtures, temporary SQLite storage and 250,000 random mixes of runs against the popover's rules. |
+| `dotnet run --project tests/QueueCanary.ReplayTests` | Check every second of the replay, owner isolation, stable keys, stale samples, controls, GitHub API fixtures, GitHub over HTTPS with a token, temporary SQLite storage and 250,000 random mixes of runs against the popover's rules. |
 | `dotnet run --project tests/QueueCanary.ReplayTests -- --live` | Run the offline suite and read the active account’s initial repositories through GitHub CLI. This manual check ignores saved settings. |
 | `./scripts/mac.sh live-smoke` | Scan owned repositories, change the Mac reference to 8 in isolated preferences, check two live refreshes, exercise history filters with temporary storage and verify the timer in demo mode. |
 | `./scripts/mac.sh build` | Build and verify the local signature without launching. |
