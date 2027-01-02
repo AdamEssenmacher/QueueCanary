@@ -21,6 +21,8 @@ public sealed partial class MonitorSession
     private readonly Dictionary<string, int> firstReads = [];
     private readonly Dictionary<long, RunnerWait> unsavedWaits = [];
     private readonly HashSet<long> measured = [];
+    // Waits from the last seven days, which say what is usual.
+    private readonly Dictionary<long, RunnerWait> recentWaits = [];
     private CancellationTokenSource? catching;
     private int resumedAt;
     public Task PendingCatchUp { get; private set; } = Task.CompletedTask;
@@ -187,15 +189,23 @@ public sealed partial class MonitorSession
 
     /// A failure that finished after its repository started counting, which the user has not seen.
     /// A rerun that fails again counts again.
-    public bool IsUnseenFailure(long id) => memory.TryGetValue(id, out var saved) && saved.Run.Failed &&
-        baselines.TryGetValue(BaselineKey(saved.Project), out int from) && saved.Run.Finished > from &&
-        AlertFor(AlertKind.Failure, id, saved.Run.Attempt) is not { Seen: true };
+    public bool IsUnseenFailure(long id)
+    {
+        // Saved runs may never load, for example from a damaged database. Until they do, count what this
+        // session has watched finish since its first reading.
+        var known = memory.GetValueOrDefault(id) ?? (recalled ? null : early.GetValueOrDefault(id));
+        if (known is not { Run.Failed: true }) return false;
+        string key = BaselineKey(known.Project);
+        return (baselines.TryGetValue(key, out int from) || !recalled && firstReads.TryGetValue(key, out from)) &&
+            known.Run.Finished > from && AlertFor(AlertKind.Failure, id, known.Run.Attempt) is not { Seen: true };
+    }
 
     private void Measure(Job job)
     {
-        if (storage == null || RunnerWait.From(job) is not { } wait || wait.Started <= clearedAt ||
+        if (RunnerWait.From(job) is not { } wait || wait.Started <= clearedAt ||
             wait.Started < Now - HistoryAnalysis.Retention || !measured.Add(wait.JobId)) return;
-        unsavedWaits[wait.JobId] = wait;
+        recentWaits[wait.JobId] = wait;
+        if (storage != null) unsavedWaits[wait.JobId] = wait;
     }
 
     private RunnerWait[] TakeWaits()

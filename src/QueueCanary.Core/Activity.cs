@@ -3,7 +3,10 @@ namespace QueueCanary.Core;
 public enum JobStatus { Queued, Running, Waiting, Pending, Requested, Other, Completed }
 public enum Runner { Mac, Linux, Windows, SelfHosted, SelfHostedMac, Unknown }
 
-public sealed record Repository(string Id, string Owner, string Name, bool Watched = true);
+public sealed record Repository(string Id, string Owner, string Name, bool Watched = true)
+{
+    public string ShortName => Name == "GoogleApisForiOSComponents" ? "Google APIs" : Name;
+}
 
 /// Times are in seconds relative to the session's epoch.
 /// StartedAt is when a runner started the job, or null if none did.

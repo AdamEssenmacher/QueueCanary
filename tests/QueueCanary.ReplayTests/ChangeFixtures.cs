@@ -152,7 +152,11 @@ internal static class ChangeFixtures
         Assert(!Group([Item(1, "pull_request", actor: "helper"), Item(2, "pull_request", workflow: "Label")]).Single().Mine,
             "Labelling someone else's change does not make it mine");
         Assert(Group([Item(1, "pull_request", actor: "helper"), Item(2, "pull_request", "b")]).Single().Mine,
-            "Ownership follows the newest commit");
+            "Pushing to someone else's pull request makes it mine");
+        Assert(Group([Item(1, "pull_request"), Item(2, "pull_request", "b", actor: "helper")]).Single().Mine,
+            "Someone else's push keeps my pull request mine");
+        Assert(!Group([Item(1, "pull_request", actor: "helper"), Item(2, "pull_request", "b", actor: "helper"), Item(3, "pull_request", "b", workflow: "Label")])
+            .Single().Mine, "Labelling a newer commit of theirs still does not");
     }
 
     private static async Task Feed()

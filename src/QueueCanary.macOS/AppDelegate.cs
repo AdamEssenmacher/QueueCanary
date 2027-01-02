@@ -41,7 +41,8 @@ public sealed partial class AppDelegate : NSApplicationDelegate
     private NSTimer? timer;
     private NSObject? sleepObserver;
     private NSObject? wakeObserver;
-    private IDisposable? statusSubscription;
+    private IDisposable? statusSubscription, commandSubscription;
+    private NSObject[] anchorObservers = [];
     private IOahuState<Snapshot> samples = null!;
     private bool Testing => NSProcessInfo.ProcessInfo.Arguments.Contains("--smoke");
 
@@ -64,11 +65,11 @@ public sealed partial class AppDelegate : NSApplicationDelegate
         InstallMenu();
         status = NSStatusBar.SystemStatusBar.CreateStatusItem(NSStatusItemLength.Variable);
         var button = status.Button!;
-        button.Image = NSImage.GetSystemSymbol("bird.fill", "QueueCanary");
         button.ImagePosition = NSCellImagePosition.ImageLeading;
         button.Activated += TogglePopover;
         samples = Testing ? new CountedState(session.Sample) : session.Sample;
-        statusSubscription = samples.Subscribe(new MenuIndicator(button, session, liveCommands));
+        statusSubscription = session.Bird.Subscribe(new BirdItem(button));
+        commandSubscription = session.Connection.Subscribe(new LiveCommands(liveCommands));
 
         if (Testing)
             _ = ExerciseHost();
@@ -120,21 +121,12 @@ public sealed partial class AppDelegate : NSApplicationDelegate
         if (Testing) Environment.Exit(1);
     }
 
-    private sealed class MenuIndicator(NSStatusBarButton button, MonitorSession session, NSMenuItem[] liveCommands) : IObserver<Snapshot>
+    private sealed class LiveCommands(NSMenuItem[] items) : IObserver<Connection>
     {
-        public void OnNext(Snapshot sample)
+        public void OnNext(Connection state)
         {
-            var state = session.Connection.Current;
-            foreach (var item in liveCommands)
+            foreach (var item in items)
                 if (item.Hidden == state.Live) item.Hidden = !state.Live;
-            var title = state.PersonalAvailable ? $" {sample.MacRunning}/{sample.MacLimit}" : " –";
-            if (button.Title != title) button.Title = title;
-            if (!state.PersonalAvailable)
-            {
-                button.ToolTip = state.Issue.Length > 0 ? state.Issue : "QueueCanary · Waiting for GitHub";
-                return;
-            }
-            button.ToolTip = $"QueueCanary · {(state.Live ? "Owner estimate" : "Demo")} · {sample.MacRunning} of {sample.MacLimit} Macs busy · {sample.Waiting} queued";
         }
         public void OnError(Exception error) => Console.Error.WriteLine(error);
         public void OnCompleted() { }
@@ -160,22 +152,35 @@ public sealed partial class AppDelegate : NSApplicationDelegate
         {
             Behavior = NSPopoverBehavior.Transient,
             Animates = !Testing && !NSWorkspace.SharedWorkspace.AccessibilityDisplayShouldReduceMotion,
-            ContentViewController = popupScreen.ViewController,
-            ContentSize = new CGSize(404, 518)
+            // The content sets the size, so a quiet popover stays small.
+            ContentViewController = popupScreen.ViewController
         };
         closeObserver = NSNotificationCenter.DefaultCenter.AddObserver(
             NSPopover.DidCloseNotification, PopoverClosed, popover);
         popover.Show(button.Bounds, button, NSRectEdge.MinYEdge);
+        // The bird changes width with its text, and marking failures as seen clears "Peerless failed".
+        // The menu bar then moves the item, so point the popover at it again.
+        anchorObservers = new[] { NSWindow.DidResizeNotification, NSWindow.DidMoveNotification }.Select(name =>
+            NSNotificationCenter.DefaultCenter.AddObserver(name, _ => AnchorPopover(), button.Window)).ToArray();
+        session.SetWatching(true);
+    }
+
+    private void AnchorPopover()
+    {
+        if (popover is { Shown: true } open) open.Show(status.Button!.Bounds, status.Button, NSRectEdge.MinYEdge);
     }
 
     private void PopoverClosed(NSNotification notification)
     {
+        foreach (var observer in anchorObservers) observer.Dispose();
+        anchorObservers = [];
         closeObserver?.Dispose();
         closeObserver = null;
         var closed = popover;
         var content = popupScreen;
         popover = null;
         popupScreen = null;
+        session.SetWatching(false);
         // OAHU closes subscriptions but intentionally leaves a usable hosting
         // controller. We never reuse it. Release both native wrappers on close.
         content?.Dispose();
@@ -242,6 +247,7 @@ public sealed partial class AppDelegate : NSApplicationDelegate
         try { session.PendingHistory.Wait(TimeSpan.FromSeconds(2)); }
         catch (AggregateException) { Console.Error.WriteLine("Could not finish saving local history."); }
         statusSubscription?.Dispose();
+        commandSubscription?.Dispose();
         popover?.Close();
         dashboard?.Close();
         popupScreen?.Dispose();

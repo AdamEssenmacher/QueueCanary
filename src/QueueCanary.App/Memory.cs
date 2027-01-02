@@ -37,6 +37,7 @@ public sealed partial class MonitorSession
         askJobsAt.Clear();
         unsavedWaits.Clear();
         measured.Clear();
+        recentWaits.Clear();
         recalled = recalling = false;
     }
 
@@ -74,6 +75,8 @@ public sealed partial class MonitorSession
         foreach (var baseline in saved.Baselines) baselines.TryAdd(baseline.Repository, baseline.At);
         clearedAt = Math.Max(clearedAt, saved.ClearedAt);
         foreach (long id in unsavedWaits.Values.Where(w => w.Started <= clearedAt).Select(w => w.JobId).ToArray()) unsavedWaits.Remove(id);
+        foreach (var wait in saved.Waits) recentWaits.TryAdd(wait.JobId, wait);
+        foreach (long id in recentWaits.Values.Where(w => w.Started <= clearedAt).Select(w => w.JobId).ToArray()) recentWaits.Remove(id);
         recalling = false;
         recalled = true;
         foreach (var run in early.Values) Keep(run);
@@ -109,6 +112,7 @@ public sealed partial class MonitorSession
         SetBaselines();
         int oldest = Now - HistoryAnalysis.Retention;
         foreach (long id in memory.Where(m => m.Value.Run.Finished < oldest).Select(m => m.Key).ToArray()) memory.Remove(id);
+        foreach (long id in recentWaits.Where(w => w.Value.Started < oldest).Select(w => w.Key).ToArray()) recentWaits.Remove(id);
         foreach (var key in alerts.Where(a => a.Value.At < oldest).Select(a => a.Key).ToArray()) alerts.Remove(key);
     }
 
@@ -190,11 +194,11 @@ public sealed partial class MonitorSession
     /// Record that the user saw an alert or was notified, so a restart does not repeat it.
     public async void MarkAlert(AlertKind kind, long id, int attempt = 1, bool seen = false, bool notified = false)
     {
-        if (storage is not { } store) return;
         var old = AlertFor(kind, id, attempt);
         var alert = new Alert(kind, id, attempt, old?.At ?? Now, seen || old?.Seen == true, notified || old?.Notified == true);
         if (alert == old) return;
         alerts[(kind, id, attempt)] = alert;
+        if (storage is not { } store) return;
         string key = HistoryKey;
         var next = storageWork.ContinueWith(_ =>
         {

@@ -9,10 +9,13 @@ public interface IMonitor
     IOahuState<Snapshot> Sample { get; }
     IOahuState<bool> Expanded { get; }
     IOahuState<Destination> Destination { get; }
+    IOahuState<string> OpenedChange { get; }
     IOahuState<OahuList<Reading>> History { get; }
     IOahuKeyedList<JobRow> Jobs { get; }
     IOahuKeyedList<ChangeRow> Changes { get; }
     IOahuKeyedList<ProjectRow> Projects { get; }
+    IOahuKeyedList<PopoverRow> Attention { get; }
+    IOahuState<PopoverSummary> Summary { get; }
     IOahuState<Connection> Connection { get; }
     IOahuState<SessionHealth> Health { get; }
     IOahuState<Coverage> Coverage { get; }
@@ -28,6 +31,9 @@ public interface IMonitor
     void TogglePlayback();
     void Restart();
     void OpenDashboard(string repository);
+    void OpenChange(string key);
+    void CloseChange();
+    void SeeChange(string key);
     void Quit();
 }
 
@@ -61,7 +67,6 @@ public sealed partial class MonitorSession
     public IOahuState<OahuList<Reading>> History => history;
 
 
-    public void Navigate(string repository) => destination.Set(new(destination.Current.Sequence + 1, repository));
     public void TogglePlayback() => sample.Set(sample.Current with { Playing = !sample.Current.Playing });
     public void Restart() => Seek(0);
     public void Advance() => Seek(Replay.Next(sample.Current.Second));
@@ -88,6 +93,7 @@ public sealed partial class MonitorSession
         else
             sample.Set(previous with { Tick = previous.Tick + 1, Second = second,
                 StaleSeconds = Replay.StaleSeconds(second) });
+        ShowGlance();
     }
 
     private Snapshot Frame(int tick, int second, bool playing)
@@ -96,13 +102,14 @@ public sealed partial class MonitorSession
         var usage = Usage.ForOwner(rows, Replay.Owner);
         int stale = Replay.StaleSeconds(second);
         var grouped = Replay.Projects.SelectMany(p =>
-            Change.Group(p, Replay.Runs(rows.Where(j => j.Project == p)), rows.Where(j => j.Project == p), Replay.Owner)).ToArray();
+            Change.Group(p, Replay.Runs(rows.Where(j => j.Project == p), second), rows.Where(j => j.Project == p), Replay.Owner)).ToArray();
         var links = Link(grouped);
         jobs.Reconcile(rows.Select(j => ToRow(j, links.GetValueOrDefault((j.Project, j.RunId)))));
-        changes.Reconcile(grouped.OrderBy(c => c.Status).Select(c => ToRow(c, c.Project.Id, c.Project == Replay.Plugin && stale > 0)));
+        changes.Reconcile(grouped.OrderBy(c => c.Status).Select(c => ToRow(c, c.Project.Id, stale > 0)));
         projects.Reconcile(Replay.Projects.Select(p => new ProjectRow(p.Id, p.Owner, p.Name, p.Watched,
             rows.Count(j => j.Project == p && j.Status == JobStatus.Running),
-            rows.Count(j => j.Project == p && j.Status == JobStatus.Queued), p == Replay.Plugin && stale > 0)));
+            rows.Count(j => j.Project == p && j.Status == JobStatus.Queued), stale > 0)));
+        ShowDemo(rows, second);
         return new(tick, second, playing, Replay.Owner, usage.Macs, 5, usage.Hosted, 20, usage.Queued,
             usage.MacQueued, rows.Count(j => j.Project.Watched && j.Status == JobStatus.Queued), stale);
     }
@@ -114,10 +121,13 @@ public sealed class MonitorViewModel(MonitorSession session, IOahuState<Snapshot
     public IOahuState<Snapshot> Sample => sample;
     public IOahuState<bool> Expanded { get; } = new StateSource<bool>(expanded);
     public IOahuState<Destination> Destination => session.Destination;
+    public IOahuState<string> OpenedChange => session.OpenedChange;
     public IOahuState<OahuList<Reading>> History => session.History;
     public IOahuKeyedList<JobRow> Jobs => session.Jobs;
     public IOahuKeyedList<ChangeRow> Changes => session.Changes;
     public IOahuKeyedList<ProjectRow> Projects => session.Projects;
+    public IOahuKeyedList<PopoverRow> Attention => session.Attention;
+    public IOahuState<PopoverSummary> Summary => session.Summary;
     public IOahuState<Connection> Connection => session.Connection;
     public IOahuState<SessionHealth> Health => session.Health;
     public IOahuState<Coverage> Coverage => session.Coverage;
@@ -138,5 +148,12 @@ public sealed class MonitorViewModel(MonitorSession session, IOahuState<Snapshot
         session.Navigate(repository);
         show();
     }
+    public void OpenChange(string key)
+    {
+        session.OpenChange(key);
+        show();
+    }
+    public void CloseChange() => session.CloseChange();
+    public void SeeChange(string key) => session.SeeChange(key);
     public void Quit() => quit();
 }

@@ -454,7 +454,7 @@ internal static partial class ProfileFixtures
     {
         public GitHubAccount Account = Original;
         public ApiRun[] Runs = [];
-        public readonly HashSet<long> Hidden = [];
+        public readonly HashSet<long> Hidden = [], Queued = [];
         public readonly HashSet<long> Deleted = [], Forbidden = [];
         public bool WithoutJobs;
         /// Whether listing a whole week finds anything. Off by default, so other cases cannot lean on it.
@@ -534,6 +534,9 @@ internal static partial class ProfileFixtures
             if (Deleted.Contains(run.Id)) throw new FeedException("Access unavailable") { NotFound = true };
             if (!path.Contains("/jobs?")) return Json(Run(run));
             if (WithoutJobs) return Json(new { total_count = 0, jobs = Array.Empty<object>() });
+            if (Queued.Contains(run.Id))
+                return Json(new { total_count = 1, jobs = new[] { new { id = run.Id * 100 + run.Attempt, name = $"Job {run.Id}", status = "queued",
+                    labels = new[] { "xcode-27" }, created_at = Time(JobCreated) } } });
             return Json(new { total_count = 1, jobs = new[] { new { id = run.Id * 100 + run.Attempt, name = $"Job {run.Id}",
                 status = run.Conclusion == null ? "in_progress" : "completed", conclusion = run.Conclusion, labels = new[] { "xcode-27" },
                 created_at = Time(JobCreated), started_at = Time(JobCreated + 5), completed_at = run.Conclusion == null ? null : Time(run.Updated), runner_id = 7 } } });

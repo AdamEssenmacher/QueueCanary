@@ -1,5 +1,6 @@
 using AdamE.Oahu;
 using QueueCanary.App;
+using QueueCanary.Core;
 
 namespace QueueCanary.Mac;
 
@@ -33,8 +34,7 @@ public sealed partial class AppDelegate
     private void CheckScreens(int count)
     {
         Check(OahuScreens.OpenScreens.Count == count, $"expected {count} OAHU screens");
-        // The status button observes the same source even when both surfaces are closed.
-        Check(((CountedState)samples).Active == count + 1, $"expected {count + 1} subscriptions");
+        Check(((CountedState)samples).Active == count, $"expected {count} subscriptions");
     }
 
     private static bool InventoryReady(Coverage coverage, int watched)
@@ -67,7 +67,7 @@ public sealed partial class AppDelegate
             var watched = session.Projects.Items.Where(p => p.Watched).ToArray();
             Check(watched.Length > 0 && watched.All(p => p.Observed > 0), "All watched repositories");
             Check(session.Jobs.Items.All(j => j.Url.StartsWith("https://github.com/")), "Live links");
-            await WaitFor(() => session.Sample.Current.MacLimit == 8 && status.Button!.Title.EndsWith("/8"));
+            await WaitFor(() => session.Sample.Current.MacLimit == 8 && session.Summary.Current.Macs is "Full" or [.., '8']);
             Check(session.Sample.Current.HostedLimit == 20, "macOS override preserves hosted limit");
             Console.WriteLine("PASS native settings and status item");
             for (int i = 0; i < 1450 && session.Coverage.Current.Scanning; i++) await Task.Delay(100);
@@ -86,7 +86,8 @@ public sealed partial class AppDelegate
             Check(popover?.Shown == true, "Live popover visible");
             foreach (var project in session.Projects.Items.Where(p => p.Watched))
                 Console.WriteLine($"{project.Name} {project.Running} running, {project.Queued} queued");
-            Console.WriteLine($"Mac status {status.Button.Title} · {session.Jobs.Items.Count} jobs");
+            Console.WriteLine($"Bird {session.Bird.Current.Mood} · {session.Attention.Items.Count} changes · {session.Jobs.Items.Count} jobs");
+            Check(session.Bird.Current.Mood != Mood.Offline && session.Attention.Items.All(r => r.Url.StartsWith("https://github.com/")), "Live popover rows");
             popover!.Close();
             session.Refresh();
             for (int i = 0; i < 600 && session.Connection.Current.Refreshing; i++) await Task.Delay(100);
@@ -141,6 +142,15 @@ public sealed partial class AppDelegate
         }
     }
 
+    private async Task CheckBird(Mood mood, string text)
+    {
+        // Observers hear about a change on a later turn of the main loop.
+        await Task.Delay(30);
+        var button = status.Button!;
+        Check(session.Bird.Current.Mood == mood && button.Title.Trim() == text && button.Image != null &&
+            button.ToolTip == session.Bird.Current.Label && button.AccessibilityLabel == session.Bird.Current.Label, $"Bird {mood} {text}: {session.Bird.Current}, title \"{button.Title}\", tip {button.ToolTip}, label {button.AccessibilityLabel}, image {button.Image != null}");
+    }
+
     private async Task ExerciseHost()
     {
         try
@@ -156,7 +166,7 @@ public sealed partial class AppDelegate
             status.Button!.PerformClick(this);
             await WaitFor(() => dashboard?.IsVisible == true && popover == null && samples.Current.Tick == 1);
             CheckScreens(1);
-            Check(status.Button!.Title.Trim() == "5/5", "status item observed the new C# sample");
+            await CheckBird(Mood.Waiting, "Waiting 8m");
             await Task.Delay(100);
             session.Navigate("");
             await Task.Delay(420);
@@ -196,10 +206,69 @@ public sealed partial class AppDelegate
             await Task.Delay(400);
             CheckScreens(1);
             Check(session.Sample.Current.Tick == 52, "dashboard reopened");
+            // Swift then picks "All jobs" in the sidebar and checks that the change's filter goes.
+            session.OpenChange(session.Attention.Items[0].Key);
+            Check(session.OpenedChange.Current != "", "The window opens on a change");
+            // Swift's pick arrives when the main thread gets to it, so wait for it instead of a fixed time.
+            await WaitFor(() => session.OpenedChange.Current == "", "Picking All jobs in the window leaves the change");
+            await Task.Delay(350);
+            // Closed and reopened from the Dock, the window must not return to it. Swift says where it opens.
             dashboard!.Close();
             await Task.Delay(100);
             CheckScreens(0);
+            session.Restart();
+            Check(ApplicationShouldHandleReopen(app, false), "Dock reopen after leaving a change");
+            await Task.Delay(400);
+            CheckScreens(1);
+            // The fixture's push gains a pull request at 45s. Swift checks that the window still lists its jobs.
+            string pushed = session.Changes.Items.Single(c => c.Branch == "local").Key;
+            session.OpenChange(pushed);
+            // Swift has to show the pushed change before its key moves, or it has nothing to follow.
+            await Task.Delay(500);
+            for (int i = 0; i < 3; i++)
+            {
+                session.Advance();
+                await Task.Delay(40);
+            }
+            string followed = session.OpenedChange.Current;
+            Check(session.Sample.Current.Second == 45 && followed != pushed && session.Changes.Items.All(c => c.Key != pushed) &&
+                session.Jobs.Items.Count(j => j.ChangeKey == followed) == 83, $"The open change follows its runs: {followed}");
+            await Task.Delay(750);
+            dashboard!.Close();
+            await Task.Delay(100);
+            CheckScreens(0);
+            session.Restart();
+            await CheckBird(Mood.Working, "");
+            foreach (var (mood, text) in new[] { (Mood.Waiting, "Waiting 8m"), (Mood.Failed, "Peerless failed"), (Mood.Failed, "Peerless failed"),
+                (Mood.Offline, ""), (Mood.Failed, "Peerless failed") })
+            {
+                session.Advance();
+                await CheckBird(mood, text);
+            }
+            // Opening the popover is enough to see the failure.
+            TogglePopover(null, EventArgs.Empty);
+            await Task.Delay(100);
+            await CheckBird(Mood.Waiting, "Waiting 8m");
+            Check(session.Attention.Items.Any(r => r.Section == "Failed"), "Seen failure stays listed");
+            // Clearing the text narrowed the item. The popover must end up where a fresh one opens.
+            double PopoverOffset() => popover!.ContentViewController!.View.Window!.Frame.GetMidX() - status.Button!.Window!.Frame.GetMidX();
+            await Task.Delay(300);
+            double moved = PopoverOffset();
+            popover!.Close();
+            await Task.Delay(100);
+            CheckScreens(0);
+            TogglePopover(null, EventArgs.Empty);
+            await Task.Delay(300);
+            Check(Math.Abs(moved - PopoverOffset()) <= 2, $"Popover follows the bird: {moved} against {PopoverOffset()}");
+            popover!.Close();
+            await Task.Delay(100);
+            CheckScreens(0);
+            await CheckBird(Mood.Waiting, "Waiting 8m");
+            new BirdItem(status.Button!).OnNext(new(Mood.Quiet, "", "QueueCanary. Nothing needs you"));
+            Check(status.Button!.Image is { Template: true }, "Quiet bird follows the menu bar");
+            Console.WriteLine("PASS bird states");
             statusSubscription!.Dispose();
+            commandSubscription!.Dispose();
             Check(((CountedState)samples).Active == 0, "no remaining observers");
             Console.WriteLine("PASS 50 cycles and subscription teardown");
             Console.WriteLine("PASS QueueCanary host");
@@ -212,14 +281,14 @@ public sealed partial class AppDelegate
         }
     }
 
-    private static async Task WaitFor(Func<bool> ready)
+    private static async Task WaitFor(Func<bool> ready, string failure = "The Swift popover did not open the dashboard and advance the sample.")
     {
         for (var retry = 0; retry < 100; retry++)
         {
             if (ready()) return;
             await Task.Delay(50);
         }
-        throw new TimeoutException("The Swift popover did not open the dashboard and advance the sample.");
+        throw new TimeoutException(failure);
     }
 
     private static void Check(bool value, string message)
