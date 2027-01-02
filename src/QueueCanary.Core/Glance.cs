@@ -184,8 +184,10 @@ public sealed record Glance(Bird Bird, GlanceRow[] Rows, string Folded)
             {
                 // With nothing queued, show how long the change has been held. A re-run keeps the time its
                 // first attempt was created, so until it has jobs nothing says when this attempt began.
+                // Only first attempts that are still held give a time, and with none the wait is unknown.
                 int since = queued.Length > 0 ? Queued(queued[0]) : open.Length > 0 ? open.Min(j => j.Since)
-                    : change.Finished ? EndOf(change) : change.Deciding.Any(r => r.Active && r.Attempt > 1) ? 0 : order;
+                    : change.Finished ? EndOf(change)
+                    : change.Deciding.Where(r => r.Active && r.Attempt == 1).Select(r => r.Created).Where(at => at != 0).DefaultIfEmpty().Min();
                 // An unknown wait goes after the known ones instead of passing for the longest.
                 (order, time) = since == 0 ? (int.MaxValue, "") : (since, Duration(now - since));
             }

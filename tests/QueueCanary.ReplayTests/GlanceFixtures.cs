@@ -188,6 +188,12 @@ internal static class GlanceFixtures
             $"A re-run held behind another run shows no time and sorts after the waits that are known: {string.Join(", ", rerun.Rows.Select(r => $"{r.Subtitle} {r.Time}"))}");
         Check(See([again with { Status = "queued" }, recent]).Rows[^1] is { Subtitle: "Peerless #7", Time: "" }, "Nor does one GitHub hasn't put in line");
         Check(See([again, recent], Task(1, JobStatus.Pending, 900) with { Attempt = 2 }).Rows.Select(r => r.Time).SequenceEqual(["15m", "10m"]), "Its own jobs still say how long they have been held");
+        // Another workflow of the same change, still on its first attempt, has a time that is known.
+        var beside = See([Run(1, "pending", name: "Deploy", started: 7200), Run(3, "queued", commit: "c1", attempt: 2, started: 2 * Day), recent]);
+        Check(beside.Rows.Select(r => (r.Subtitle, r.Time)).SequenceEqual([("Peerless #7", "2h"), ("Peerless #8", "10m")]),
+            $"A re-run doesn't hide how long a first attempt beside it has been held: {string.Join(", ", beside.Rows.Select(r => $"{r.Subtitle} {r.Time}"))}");
+        Check(See([Run(1, "pending", name: "Deploy", started: 600), Run(3, result: "success", commit: "c1", attempt: 2, started: 2 * Day),
+            Run(4, result: "success", commit: "c1", name: "Lint", started: 7200)]).Rows.Single().Time == "10m", "Only runs that are still held count, whatever their attempt");
 
         var folded = See([Run(1, result: "success"), Run(2, result: "success", branch: "b", pull: 8), Run(3, result: "cancelled", branch: "c", pull: 9),
             Run(4, result: "success", branch: "d", pull: 10, ended: 41000), Run(5, actor: "someone", branch: "e", pull: 11)]);
