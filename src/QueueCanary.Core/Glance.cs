@@ -47,10 +47,10 @@ public sealed record Glance(Bird Bird, GlanceRow[] Rows, string Folded)
 
     public static Glance Build(GlanceInput input, int now) => new Builder(input, now).Build();
 
-    public static string Duration(int seconds) => seconds < 60 ? "<1m" : seconds < 3600 ? $"{seconds / 60}m"
-        : seconds % 3600 < 60 ? $"{seconds / 3600}h" : $"{seconds / 3600}h {seconds % 3600 / 60}m";
+    // The wording lives in Words. These two names stay for the code that already calls them.
+    public static string Duration(int seconds) => Words.Span(seconds);
 
-    private static string Count(int n, string noun) => $"{n} {noun}{(n == 1 ? "" : "s")}";
+    private static string Count(int n, string noun) => Words.Count(n, noun);
 
     public static string Place(Change change) => change.PullRequest > 0 ? $"{change.Project.ShortName} #{change.PullRequest}"
         : $"{change.Project.ShortName} · {change.Branch}";
