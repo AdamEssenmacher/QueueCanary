@@ -1,6 +1,6 @@
 # QueueCanary design
 
-**Proposal · 30 December 2026 · Steps 1 to 3 of the build order are implemented**
+**Proposal · 30 December 2026 · Steps 1 to 3 of the build order are implemented · The build order is superseded by the [end-state specification](end-state.md)**
 
 QueueCanary should answer one question from the menu bar: **what's happening with my changes, and what's in the way?**
 
@@ -238,6 +238,8 @@ Showing yesterday's change means saving more than usage counts. The local databa
 - Notifications show titles, which may come from private repositories. Offer a setting that hides them.
 
 ## Build order
+
+**Superseded.** Steps 1 to 3 below were built as written. The rest of the work now follows the pull request stack in the [end-state specification](end-state.md), section 5. The table and the note under it are kept as a record of what steps 1 to 3 delivered.
 
 Each step is its own pull request with offline replay coverage.
 
