@@ -208,8 +208,10 @@ public sealed partial class AppDelegate
             Check(session.Sample.Current.Tick == 52, "dashboard reopened");
             // Swift then picks "All jobs" in the sidebar and checks that the change's filter goes.
             session.OpenChange(session.Attention.Items[0].Key);
+            Check(session.OpenedChange.Current != "", "The window opens on a change");
+            // Swift's pick arrives when the main thread gets to it, so wait for it instead of a fixed time.
+            await WaitFor(() => session.OpenedChange.Current == "", "Picking All jobs in the window leaves the change");
             await Task.Delay(350);
-            Check(session.OpenedChange.Current == "", "Picking All jobs in the window leaves the change");
             // Closed and reopened from the Dock, the window must not return to it. Swift says where it opens.
             dashboard!.Close();
             await Task.Delay(100);
@@ -221,7 +223,8 @@ public sealed partial class AppDelegate
             // The fixture's push gains a pull request at 45s. Swift checks that the window still lists its jobs.
             string pushed = session.Changes.Items.Single(c => c.Branch == "local").Key;
             session.OpenChange(pushed);
-            await Task.Delay(150);
+            // Swift has to show the pushed change before its key moves, or it has nothing to follow.
+            await Task.Delay(500);
             for (int i = 0; i < 3; i++)
             {
                 session.Advance();
@@ -230,7 +233,7 @@ public sealed partial class AppDelegate
             string followed = session.OpenedChange.Current;
             Check(session.Sample.Current.Second == 45 && followed != pushed && session.Changes.Items.All(c => c.Key != pushed) &&
                 session.Jobs.Items.Count(j => j.ChangeKey == followed) == 83, $"The open change follows its runs: {followed}");
-            await Task.Delay(250);
+            await Task.Delay(750);
             dashboard!.Close();
             await Task.Delay(100);
             CheckScreens(0);
@@ -278,14 +281,14 @@ public sealed partial class AppDelegate
         }
     }
 
-    private static async Task WaitFor(Func<bool> ready)
+    private static async Task WaitFor(Func<bool> ready, string failure = "The Swift popover did not open the dashboard and advance the sample.")
     {
         for (var retry = 0; retry < 100; retry++)
         {
             if (ready()) return;
             await Task.Delay(50);
         }
-        throw new TimeoutException("The Swift popover did not open the dashboard and advance the sample.");
+        throw new TimeoutException(failure);
     }
 
     private static void Check(bool value, string message)
