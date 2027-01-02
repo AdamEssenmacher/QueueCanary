@@ -1052,6 +1052,8 @@ As built:
 
 Fixtures use recorded JSON shapes with invented names, as `ActionsFixtures` does. No test reaches GitHub.
 
+As built (`gh-lookup`): `Find` asks about the fixed places of its own system only: the four Unix places when `windows` is false, `%ProgramFiles%\GitHub CLI\gh.exe` when it is true. Empty and relative `PATH` entries are passed over. `GitHubCli.Locate()` is the one answer to "is the CLI found" (3.2 rule 6); it counts only a file that may be run, and is asked again for every request. A `gh.cmd` shim gets every argument quoted; an argument that `cmd.exe` would change (`"`, `!`, a line break, a trailing backslash, or a `%` that is not a two-digit escape or would name a variable) is refused with "GitHub unavailable". A CLI that cannot be started is "Cannot launch gh". Nothing of this was run on Windows.
+
 ### 2.5 Session changes (App)
 
 - `MonitorSession` gains the sources behind the new contracts and keeps publishing in `Publish`/`Frame`. One new internal method, `Compose(int now)`, turns the current readings into contract values through the Core modules and `Mapping`; both live and demo paths call it, so the demo exercises the same mapping as live data. It composes only for view models that have been mounted or observed (1).
