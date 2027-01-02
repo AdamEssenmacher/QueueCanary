@@ -32,6 +32,7 @@ public interface IMonitor
     void Restart();
     void OpenDashboard(string repository);
     void OpenChange(string key);
+    void CloseChange();
     void SeeChange(string key);
     void Quit();
 }
@@ -66,7 +67,6 @@ public sealed partial class MonitorSession
     public IOahuState<OahuList<Reading>> History => history;
 
 
-    public void Navigate(string repository) => destination.Set(new(destination.Current.Sequence + 1, repository));
     public void TogglePlayback() => sample.Set(sample.Current with { Playing = !sample.Current.Playing });
     public void Restart() => Seek(0);
     public void Advance() => Seek(Replay.Next(sample.Current.Second));
@@ -153,6 +153,7 @@ public sealed class MonitorViewModel(MonitorSession session, IOahuState<Snapshot
         session.OpenChange(key);
         show();
     }
+    public void CloseChange() => session.CloseChange();
     public void SeeChange(string key) => session.SeeChange(key);
     public void Quit() => quit();
 }

@@ -52,8 +52,9 @@ struct Dashboard: View {
     @State private var settings = false
     @State private var selection: JobRow.ID?
     // One change's jobs, after opening it from the popover. Nothing in the sidebar is selected meanwhile,
-    // so that picking anything there, "All jobs" included, shows that instead.
-    @State private var change: String?
+    // so that picking anything there, "All jobs" included, shows that instead. The session says which change,
+    // so that it can follow one whose key changes and drop one that is gone.
+    private var change: String? { model.openedChange.isEmpty ? nil : model.openedChange }
     private static let changePrefix = "@change/"
     @State private var sortOrder: [KeyPathComparator<TableSlot>] = []
 
@@ -63,9 +64,9 @@ struct Dashboard: View {
         self.routes = routes
         let target = model.destination.repository
         let route = model.connection.live ? routes.resolve(target) : target
-        let opened = route.hasPrefix(Self.changePrefix)
-        _change = State(initialValue: opened ? String(route.dropFirst(Self.changePrefix.count)) : nil)
-        let repository = opened || ["@find", "@diagnostics", "@settings"].contains(route) ? "" : route
+        // The last place may be a change that the user has left since, or that is gone.
+        let opened = !model.openedChange.isEmpty
+        let repository = opened || route.hasPrefix(Self.changePrefix) || ["@find", "@diagnostics", "@settings"].contains(route) ? "" : route
         let startHistory = model.connection.live && ProcessInfo.processInfo.arguments.contains("--history")
         _scope = State(initialValue: opened ? nil : startHistory && repository.isEmpty ? "@history" : repository)
         _contributor = State(initialValue: model.connection.live && model.projects.contains {
@@ -135,7 +136,7 @@ struct Dashboard: View {
             else { selection = nil }
         }
         .onChange(of: scope) { _, selected in
-            if selected != nil { change = nil }
+            if selected != nil { model.closeChange() }
             guard selected != "@history" else { return }
             if let project = model.projects.first(where: { $0.key == selected }) {
                 contributor = live && project.owner != sample.owner
@@ -164,10 +165,8 @@ struct Dashboard: View {
             default: break
             }
             query = ""
-            change = nil
             if target.repository.hasPrefix(Self.changePrefix) {
                 (scope, runner, selection) = (nil, "All runners", nil)
-                change = String(target.repository.dropFirst(Self.changePrefix.count))
                 if ProcessInfo.processInfo.arguments.contains("--smoke"), model.sample.tick == 52 {
                     // Pick "All jobs" as a click in the sidebar would.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
@@ -190,15 +189,18 @@ struct Dashboard: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { selection = rows.first?.id }
             }
         }
-        // The session keeps an open change's key current, for example once its branch has a pull request.
         .onChange(of: model.openedChange) { old, key in
-            guard change == old, !key.isEmpty else { return }
-            change = key
+            // The smoke test's push gains a pull request, which gives its change another key.
             guard ProcessInfo.processInfo.arguments.contains("--smoke"), old.contains("/push/"), key.contains("/pull/") else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
-                if change == key, !rows.isEmpty, rows.allSatisfy({ $0.changeKey == key }) { print("PASS change followed") }
+                if scope == nil, !rows.isEmpty, rows.allSatisfy({ $0.changeKey == key }) { print("PASS change followed") }
                 fflush(stdout)
             }
+        }
+        .onAppear {
+            guard ProcessInfo.processInfo.arguments.contains("--smoke") else { return }
+            print("Swift dashboard \(model.sample.tick) opened on \(change != nil ? "a change" : scope == "" ? "All jobs" : scope ?? "nothing")")
+            fflush(stdout)
         }
         .onChange(of: model.sample.tick) { _, tick in
             guard ProcessInfo.processInfo.arguments.contains("--smoke") else { return }

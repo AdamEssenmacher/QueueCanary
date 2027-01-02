@@ -481,7 +481,32 @@ internal static partial class ProfileFixtures
         api.Finish(2, "success");
         await Refresh();
         Check(session.OpenedChange.Current.Contains("/pull/") && Listed() == 1, "It stays open once it finishes");
+
+        // A window that opens later shows what the session says, so the session must know when a change is left.
+        string key = session.OpenedChange.Current;
+        session.CloseChange();
+        Check(session.OpenedChange.Current == "", "A change the user left in the window isn't reopened");
+        session.OpenChange(key);
+        session.Navigate("@find");
+        Check(session.OpenedChange.Current == key, "Find searches the open change");
+        session.Navigate("oahu");
+        Check(session.OpenedChange.Current == "", "Going anywhere else leaves it");
+        session.OpenChange("AdamEssenmacher/oahu/run/404");
+        Check(session.OpenedChange.Current == "" && session.Destination.Current.Repository == "", "A change that has just gone opens all jobs");
+        session.OpenChange(key);
         session.Stop();
+        session.SetLive(false);
+        Check(session.OpenedChange.Current == "" && session.Destination.Current.Repository == "", "Nor does the demo reopen a change from GitHub");
+        // The demo's nightly run starts at 15s and is gone when the demo starts over.
+        session.Advance();
+        string nightly = session.Changes.Items.Single(c => c.Repository == Replay.Other.Id).Key;
+        session.OpenChange(nightly);
+        Check(session.OpenedChange.Current == nightly && session.Destination.Current.Repository == "@change/" + nightly, "The nightly run is open");
+        session.Advance();
+        Check(session.OpenedChange.Current == nightly, "It stays open while it exists");
+        session.Restart();
+        Check(session.Changes.Items.All(c => c.Key != nightly) && session.OpenedChange.Current == "" && session.Destination.Current.Repository == "",
+            $"A change that no longer exists isn't reopened: {session.OpenedChange.Current}");
     }
 
     // A database that can't be read must not silence the bird.

@@ -18,9 +18,11 @@ public sealed partial class MonitorSession
     public IOahuKeyedList<PopoverRow> Attention => attention;
     public IOahuState<PopoverSummary> Summary => summary;
     public IOahuState<Bird> Bird => bird;
+    private const string ChangeRoute = "@change/";
     private readonly StateSource<string> openedChange = new("");
-    /// The key of the change last opened in the window. It is kept current, because a push's runs move
-    /// to the pull request's change, under another key, once its branch has a pull request.
+    /// The key of the change whose jobs the window shows, or empty when it shows anything else. A window
+    /// that opens later starts from this. The key is kept current, because a push's runs move to the
+    /// pull request's change, under another key, once its branch has a pull request.
     public IOahuState<string> OpenedChange => openedChange;
     // That change as last grouped. Its runs identify it under a new key.
     private Change? opened;
@@ -131,9 +133,27 @@ public sealed partial class MonitorSession
     public void OpenChange(string key)
     {
         SeeChange(key);
-        opened = Grouped().FirstOrDefault(c => c.Id == key);
-        openedChange.Set(opened?.Id ?? "");
-        Navigate("@change/" + key);
+        Navigate(ChangeRoute + key);
+    }
+
+    /// The user picked something else in the window's sidebar, which only the window knows.
+    public void CloseChange()
+    {
+        opened = null;
+        openedChange.Set("");
+    }
+
+    public void Navigate(string place)
+    {
+        // Find, Settings and Diagnostics open over what the window shows. Going anywhere else leaves an open change.
+        if (place is not ("@find" or "@settings" or "@diagnostics"))
+        {
+            opened = place.StartsWith(ChangeRoute) ? Grouped().FirstOrDefault(c => c.Id == place[ChangeRoute.Length..]) : null;
+            // A change that has just gone has no jobs to show.
+            if (opened == null && place.StartsWith(ChangeRoute)) place = "";
+            openedChange.Set(opened?.Id ?? "");
+        }
+        destination.Set(new(destination.Current.Sequence + 1, place));
     }
 
     private IEnumerable<Change> Grouped() => glance?.Sources.SelectMany(s => s.Changes) ?? [];
@@ -147,7 +167,12 @@ public sealed partial class MonitorSession
             .Where(c => (c.Project.Owner, c.Project.Id) == (opened.Project.Owner, opened.Project.Id) && c.Runs.Intersect(opened.Runs).Any())
             // Runs that were split between changes are followed to the newest.
             .MaxBy(c => c.Runs.Intersect(opened.Runs).Max());
-        if (found == null) return;
+        // Nothing is left of it, so the window shows all jobs instead, now or when it next opens.
+        if (found == null)
+        {
+            Navigate("");
+            return;
+        }
         opened = found;
         openedChange.Set(found.Id);
     }
