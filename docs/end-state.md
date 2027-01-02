@@ -665,13 +665,13 @@ Signatures are exact. Private helpers are the implementer's choice.
 ```csharp
 public static class Words
 {
-    public static string Span(int seconds);                 // "<1m", "8m", "1h 05m", "2d 3h". Moves from Glance.Duration, which forwards here.
+    public static string Span(int seconds);                 // "<1m", "8m", "1h", "1h 5m", "1d", "2d 3h". Moves from Glance.Duration, which forwards here.
     public static string Elapsed(int since, int now);       // Span(max(0, now - since))
     public static string Count(int n, string noun);         // "1 job", "2 jobs"
     public static string Clock(int at, int offset);         // "14:05", 24-hour, offset in seconds from UTC
     public static string Day(int at, int now, int offset);  // "today", "yesterday", "Mon", "12 Dec"
     public static string Status(JobStatus status, string result);   // "Queued", "Running", "Waiting for approval", "Held by a concurrency group", "Requested", "Passed", "Failed", "Cancelled", "Skipped", "Timed out", otherwise result
-    public static string Runner(Runner runner, string[] labels);    // "macOS", "Linux", "Windows", "Self-hosted · a, b", "Unknown"
+    public static string Runner(Runner runner, string[] labels);    // "macOS", "Linux", "Windows", "Self-hosted · a, b"; an unknown runner is its labels ("a, b"), or "Unknown" without any
     public static string Freshness(bool demo, bool playing, bool refreshing, int updated, int retry, int now);
     public static (string Text, Tone Tone) Meter(int used, int limit, bool known, string plural);
     public static string Coverage(int read, int total);     // "5 repositories checked", "3 of 5 repositories checked", "No repositories checked yet"
