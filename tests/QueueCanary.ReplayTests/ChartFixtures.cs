@@ -1,6 +1,8 @@
+using System.Globalization;
 using QueueCanary.Core;
 
 /// The usage screen's charts: the time axis, the trend, the three metrics, busy hours, shares and waits.
+/// Each case runs under three cultures, as the cases of WordsFixtures do, because these texts are shown as they are.
 [ReplayFixture]
 internal static class ChartFixtures
 {
@@ -19,13 +21,33 @@ internal static class ChartFixtures
 
     public static void Run()
     {
-        Axis();
-        Trend();
-        Metrics();
-        Busy();
-        Shares();
-        Waits();
+        var before = CultureInfo.CurrentCulture;
+        try
+        {
+            foreach (string culture in new[] { "", "tr-TR", "ar-SA" })
+            {
+                CultureInfo.CurrentCulture = new CultureInfo(culture);
+                Axis();
+                Trend();
+                Metrics();
+                Busy();
+                Shares();
+                Waits();
+                Numbers();
+            }
+        }
+        finally { CultureInfo.CurrentCulture = before; }
         Console.WriteLine("PASS charts");
+    }
+
+    /// No reading holds a negative count. One is used here because a minus sign is where a machine's language shows in a number.
+    private static void Numbers()
+    {
+        string name = CultureInfo.CurrentCulture.Name;
+        string point = Charts.Trend([new(Monday, "a", true, -1, -2, 5)], Monday, Monday + Hour, 0, 5, 80).Runs[0][0].Text;
+        Check(point == "00:00 · -1 running · -2 queued", $"A read-out is written the same under every culture ({name}): {point}");
+        var metrics = Charts.Metrics(new(600, 600, 60, -3, 60, -4, 10, []), "Macs");
+        Check(metrics[1].Figure == "-3" && metrics[2].Figure == "-4", $"A figure is written the same under every culture ({name}): {metrics[1].Figure}, {metrics[2].Figure}");
     }
 
     private static void Axis()
@@ -173,7 +195,8 @@ internal static class ChartFixtures
             // Six hours from Monday 14:00 local. One more reading closes the last hour, so each hour is watched for all of its 60 minutes.
             var cells = Charts.Busy([.. Hours(start, offset, 0, 3, 15, 33, 36, 60), new(start - offset + 6 * Hour, "a", true, 0, 0, 5)],
                 start - offset, start - offset + 7 * Hour, offset);
-            string Cell(int hour) => $"{cells[hour].Level} {cells[hour].Text}";
+            // The level is a number of this fixture's own making, so it is written the same way under every culture.
+            string Cell(int hour) => FormattableString.Invariant($"{cells[hour].Level} {cells[hour].Text}");
             Check(cells.Length == 168 && cells.Select((c, i) => c.Day * 24 + c.Hour == i).All(same => same), "One cell an hour, Monday 00:00 first");
             string[] expected = ["0 Mon 14:00 · full 0% of the time", "1 Mon 15:00 · full 5% of the time", "2 Mon 16:00 · full 25% of the time",
                 "3 Mon 17:00 · full 55% of the time", "4 Mon 18:00 · full 60% of the time", "4 Mon 19:00 · full 100% of the time"];

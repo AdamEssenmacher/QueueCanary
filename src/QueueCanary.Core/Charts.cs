@@ -1,3 +1,5 @@
+using static System.FormattableString;
+
 namespace QueueCanary.Core;
 
 /// A time axis. Each tick has its label: a clock time, or a weekday when ticks are a day or more apart.
@@ -8,6 +10,7 @@ public sealed record TrendShape(Axis Axis, int Top, int Limit, TrendPoint[][] Ru
 
 /// Shapes every chart of the usage screen, so no front end buckets, picks ticks or formats a figure.
 /// Readings come in time order, as HistoryAnalysis.Analyze takes them. `offset` is local time's distance from UTC in seconds.
+/// Every number is written as Words writes it, whatever the machine's language.
 public static class Charts
 {
     private const int Hour = 3600, Day = 86400;
@@ -78,7 +81,7 @@ public static class Charts
         string caption = count == 0 ? "No readings in this period." : Words.Count(count, "reading") + (runs.Count > 1 ? " · gaps were not observed" : "");
         return new(Time(start, to, offset, Math.Clamp(columns / 10, 2, 12)), Math.Max(5, (Math.Max(limit, highest) + 4) / 5 * 5), limit,
             [.. runs.Select(run => run.Select(r => new TrendPoint(r.At, r.Running, r.Queued,
-                $"{Words.Clock(r.At, offset)} · {r.Running} running · {r.Queued} queued")).ToArray())], caption);
+                Invariant($"{Words.Clock(r.At, offset)} · {r.Running} running · {r.Queued} queued"))).ToArray())], caption);
     }
 
     /// Time at or above the limit, full periods and the peak. `plural` names what is counted: "Macs", "runners".
@@ -94,10 +97,10 @@ public static class Charts
             ("Time at or above limit", rated ? Percent(history.FullSeconds, history.RatedSeconds) : "—",
                 !rated ? missing : $"{(history.FullSeconds > 0 ? Words.Span(history.FullSeconds) : "None")} of {Words.Span(history.RatedSeconds)}",
                 !rated ? Tone.Muted : (long)history.FullSeconds * 10 >= history.RatedSeconds ? Tone.Warning : Tone.Plain),
-            ("Full periods", rated ? $"{history.Episodes}" : "—",
+            ("Full periods", rated ? Invariant($"{history.Episodes}") : "—",
                 !rated ? missing : history.Episodes > 0 ? $"Longest {Words.Span(history.Longest)}" : "Never full",
                 rated ? Tone.Plain : Tone.Muted),
-            ("Peak", any ? $"{history.Peak}" : "—", any ? $"{plural} at once" : few, any ? Tone.Plain : Tone.Muted)
+            ("Peak", any ? Invariant($"{history.Peak}") : "—", any ? $"{plural} at once" : few, any ? Tone.Plain : Tone.Muted)
         ];
     }
 
@@ -127,7 +130,7 @@ public static class Charts
         }
         return [.. Enumerable.Range(0, 7 * 24).Select(cell =>
         {
-            string hour = $"{Names[cell / 24]} {cell % 24:00}:00";
+            string hour = Invariant($"{Names[cell / 24]} {cell % 24:00}:00");
             long busy = full[cell] * 10, all = rated[cell];
             return all == 0 ? (cell / 24, cell % 24, -1, $"{hour} · not observed")
                 : (cell / 24, cell % 24, busy == 0 ? 0 : busy < all ? 1 : busy < all * 3 ? 2 : busy < all * 6 ? 3 : 4,
@@ -176,7 +179,7 @@ public static class Charts
         earlier != null && later.Session == earlier.Session && later.At - earlier.At is > 0 and <= HistoryAnalysis.MaxGap;
 
     /// Rounded down, so "9%" is under 10% as the busy levels are. A share too small to show is not called zero.
-    private static string Percent(long part, long whole) => part <= 0 ? "0%" : part * 100 / whole == 0 ? "<1%" : $"{part * 100 / whole}%";
+    private static string Percent(long part, long whole) => part <= 0 ? "0%" : part * 100 / whole == 0 ? "<1%" : Invariant($"{part * 100 / whole}%");
 
     private static long Mod(long value, long by) => (value % by + by) % by;
 
