@@ -59,6 +59,19 @@ internal static class ChartFixtures
         Check(Charts.Time(-7200, 0, -1800, 3).Ticks is [(-5400, "22:00"), (-1800, "23:00")], "Times before zero, as early in the demo");
         Check(Charts.Time(Monday + 1, Monday + 2, 0, 5).Ticks.Length == 0 && Charts.Time(Monday, Monday - 1, 0, 5).Ticks.Length == 0 &&
             Charts.Time(Monday, Monday + Day, 0, 0).Ticks.Length == 1, "No round time in range, an empty range, and no room");
+        // A step with no round time in the range is passed over: the shorter step is thinned, so the axis is never bare.
+        Check(Texts(Charts.Time(Monday + 300, Monday + 3300, 0, 2).Ticks) == "00:15 00:45" && Texts(Charts.Time(Monday + 300, Monday + 3300, 0, 1).Ticks) == "00:15" &&
+            Texts(Charts.Time(Monday + 1800, Monday + 23 * Hour, 0, 2).Ticks) == "06:00 18:00", "Every second tick of the shorter step when the longer one has none");
+        var random = new Random(11);
+        for (int i = 0; i < 2000; i++)
+        {
+            int from = Monday + random.Next(8 * Day), to = from + random.Next(1, random.Next(2) == 0 ? 3 * Hour : 9 * Day), offset = random.Next(-24, 29) * 1800, most = random.Next(0, 14);
+            var ticks = Charts.Time(from, to, offset, most).Ticks;
+            bool round = from + ((-(from + offset) % 300) + 300) % 300 <= to;
+            Check(ticks.Length <= Math.Max(1, most) && (ticks.Length > 0) == round && ticks.All(t => t.At >= from && t.At <= to && (t.At + offset) % 300 == 0) &&
+                ticks.Zip(ticks.Skip(1)).Select(p => p.Second.At - p.First.At).Distinct().Count() <= 1 && ticks.Zip(ticks.Skip(1)).All(p => p.First.At < p.Second.At),
+                $"Ticks from {from} to {to} at offset {offset} with at most {most}: {Texts(ticks)}");
+        }
         Check(Charts.Days.SequenceEqual(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) && !ReferenceEquals(Charts.Days, Charts.Days), "Seven days, Monday first");
     }
 
@@ -82,6 +95,31 @@ internal static class ChartFixtures
                 $"Top, limit, caption and axis at {columns} columns: {shape.Top}, {shape.Caption}");
             Check(all.All(p => p.Running >= 2 || p.At == to - 2 * Hour), $"Each bucket keeps its busiest reading at {columns} columns");
         }
+
+        // With no gap every bucket has a reading, so the cap of 240 points is met exactly.
+        foreach (var (columns, points) in new[] { (239, 239), (240, 240), (241, 240), (400, 240) })
+            Check(Charts.Trend(Every(60, from, to, i => 1), from, to, 0, 5, columns).Runs is [var run] && run.Length == points, $"{columns} columns keep {points} points of a day with no gap");
+
+        // Ticks: a tenth of the columns, at least 2 and at most 12. Each window has one tick too many for the next lower count.
+        string Ticks(int minutes, int columns, int start = 0) =>
+            Texts(Charts.Trend(Every(60, from + start, from + minutes * 60, i => 1), from, from + minutes * 60, 0, 5, columns).Axis.Ticks);
+        const string quarters = "14:00 14:15 14:30 14:45 15:00", fives = "14:00 14:05 14:10 14:15 14:20 14:25 14:30 14:35";
+        foreach (var (minutes, columns, ticks) in new[] { (60, 5, "14:00 15:00"), (60, 20, "14:00 15:00"), (60, 49, "14:00 15:00"), (60, 54, quarters),
+            (25, 54, "14:00 14:15"), (35, 80, fives), (40, 80, "14:00 14:15 14:30"), (55, 119, "14:00 14:15 14:30 14:45"),
+            (55, 120, fives + " 14:40 14:45 14:50 14:55"), (60, 120, quarters), (60, 400, quarters) })
+            Check(Ticks(minutes, columns) == ticks, $"Ticks for {minutes} minutes at {columns} columns: {Ticks(minutes, columns)}");
+        Check(Ticks(55, 20, 300) == "14:15 14:45" && Ticks(55, 29, 300) == "14:15 14:45" && Ticks(55, 30, 300) == "14:15 14:30 14:45",
+            "Readings from 14:05 to 14:55 have ticks at any width: " + Ticks(55, 20, 300));
+
+        // Thinning keeps the highest value of each bucket, running or queued, so what sets Top is drawn. Then the most running, then the longest queue.
+        Observation[] Flat(int running, int queued, params (int Minute, int Running, int Queued)[] odd) => [.. Enumerable.Range(0, 24 * 60 + 1).Select(i =>
+            odd.Where(o => o.Minute == i).Select(o => new Observation(from + i * 60, "a", true, o.Running, o.Queued, 5))
+                .DefaultIfEmpty(new(from + i * 60, "a", true, running, queued, 5)).First())];
+        bool Kept(Observation[] readings, int minute, int top) => Charts.Trend(readings, from, to, 0, 5, 80) is { Runs: [{ Length: 80 } points] } shape &&
+            shape.Top == top && points.Any(p => p.At == from + minute * 60);
+        Check(Kept(Flat(5, 0, (700, 4, 40)), 700, 40), "A long queue beside busier readings is kept");
+        Check(Kept(Flat(5, 0, (700, 5, 3)), 700, 5), "Of readings as busy, the longer queue is kept");
+        Check(Kept(Flat(2, 5, (700, 5, 0)), 700, 5), "Of equal values, the running one is kept");
 
         // What splits a run: more than MaxGap seconds, another session, an incomplete reading, a repeated time.
         Observation At(int at, string session = "a", bool complete = true) => new(Monday + at, session, complete, 4, 2, 5);
@@ -112,14 +150,16 @@ internal static class ChartFixtures
         Same(new(6000, 6000, 1080, 2, 720, 6, 100, []),
             "Time at or above limit: 18%, 18m of " + Words.Span(6000) + ", Warning | Full periods: 2, Longest 12m, Plain | Peak: 6, Macs at once, Plain", "Rated and full");
         Same(new(6000, 6000, 59, 1, 59, 5, 100, []),
-            "Time at or above limit: <1%, <1m of " + Words.Span(6000) + ", Warning | Full periods: 1, Longest <1m, Plain | Peak: 5, Macs at once, Plain", "A share too small to round");
-        Same(new(600, 600, 0, 0, 0, 3, 10, []), "Time at or above limit: 0%, <1m of 10m, Plain | Full periods: 0, Never full, Plain | Peak: 3, Macs at once, Plain", "Never full");
+            "Time at or above limit: <1%, <1m of " + Words.Span(6000) + ", Plain | Full periods: 1, Longest <1m, Plain | Peak: 5, Macs at once, Plain", "A share too small to round");
+        Same(new(600, 600, 0, 0, 0, 3, 10, []), "Time at or above limit: 0%, None of 10m, Plain | Full periods: 0, Never full, Plain | Peak: 3, Macs at once, Plain", "Never full");
         Same(new(600, 0, 0, 0, 0, 3, 10, []), "Time at or above limit: —, No limit set, Muted | Full periods: —, No limit set, Muted | Peak: 3, Macs at once, Plain", "No limit");
         Same(new(0, 0, 0, 0, 0, 2, 1, []),
             "Time at or above limit: —, Not enough readings yet, Muted | Full periods: —, Not enough readings yet, Muted | Peak: 2, Macs at once, Plain", "One reading");
         Same(new(0, 0, 0, 0, 0, 0, 0, []),
             "Time at or above limit: —, Not enough readings yet, Muted | Full periods: —, Not enough readings yet, Muted | Peak: —, Not enough readings yet, Muted", "Nothing");
         Check(Charts.Metrics(new(600, 600, 599, 1, 599, 5, 10, []), "runners") is [{ Figure: "99%" }, _, { Note: "runners at once" }], "Shares round down; the noun is the caller's");
+        Check(Charts.Metrics(new(6000, 6000, 599, 1, 599, 5, 100, []), "Macs")[0] is { Figure: "9%", Tone: Tone.Plain } &&
+            Charts.Metrics(new(6000, 6000, 600, 1, 600, 5, 100, []), "Macs")[0] is { Figure: "10%", Tone: Tone.Warning }, "The share warns from a tenth");
     }
 
     private static void Busy()
@@ -154,6 +194,17 @@ internal static class ChartFixtures
         Check(week[23] is { Level: 4, Text: "Mon 23:00 · full 100% of the time" } && week[24] is { Level: 4, Text: "Tue 00:00 · full 100% of the time" },
             "A stretch across midnight is cut at the hour and counts in both days");
         Check(week[48].Level == -1 && week.Count(c => c.Level >= 0) == 2, "A gap, a new session and time with no limit are not observed");
+        // The weekday is local too: Monday 22:00 UTC is Tuesday 03:30 in India and Monday 02:00 UTC is Sunday 22:30 in Newfoundland.
+        Observation[] Two(int at, int limit = 5, int next = 5) => [new(at, "a", true, 5, 0, limit), new(at + 60, "a", true, 5, 0, next)];
+        Check(Charts.Busy(Two(Monday + 22 * Hour), Monday, Monday + Day, 19800).Single(c => c.Level >= 0) is { Day: 1, Hour: 3, Text: "Tue 03:00 · full 100% of the time" } &&
+            Charts.Busy(Two(Monday + 2 * Hour), Monday, Monday + Day, -12600).Single(c => c.Level >= 0).Text == "Sun 22:00 · full 100% of the time", "The day is the local day");
+        // The limit and the count are the earlier reading's, which holds until the later one.
+        Check(Charts.Busy(Two(Monday, 5, 0), Monday, Monday + Day, 0)[0].Level == 4 && Charts.Busy(Two(Monday, 5, 10), Monday, Monday + Day, 0)[0].Level == 4 &&
+            Charts.Busy(Two(Monday, 0, 5), Monday, Monday + Day, 0)[0].Level == -1, "A stretch has the limit of the reading that starts it");
+        Observation[] three = [new(Monday, "a", true, 5, 0, 5), new(Monday + 100, "a", true, 1, 0, 5), new(Monday + 200, "a", true, 1, 0, 5)];
+        Check(Charts.Busy(three, Monday, Monday + 150, 0)[0].Text == "Mon 00:00 · full 66% of the time", "The end of the period clips a stretch");
+        Observation[] broken = [three[0], new(Monday + 60, "a", false, 5, 0, 5), new(Monday + 120, "a", true, 1, 0, 5), new(Monday + 180, "a", true, 1, 0, 5)];
+        Check(Charts.Busy(broken, Monday, Monday + Day, 0)[0].Text == "Mon 00:00 · full 0% of the time", "An incomplete reading ends the stretch before it");
         var folded = Charts.Busy([new(Monday, "a", true, 5, 0, 5), new(Monday + 60, "a", true, 5, 0, 5),
             new(Monday + 7 * Day, "a", true, 1, 0, 5), new(Monday + 7 * Day + 100, "a", true, 1, 0, 5)], Monday + 30, Monday + 8 * Day, 0);
         Check(folded[0] is { Level: 2, Text: "Mon 00:00 · full 23% of the time" }, "The same hour of two weeks is one cell, and the period clips it: " + folded[0].Text);
@@ -190,6 +241,11 @@ internal static class ChartFixtures
         Check(Show(1) == "Three 3 5m 15m 15m", "Three waits are enough for the 90th percentile: " + Show(1));
         Check(Show(2) == "Also two 2 2m – 2m" && Show(3) == "Two 2 5m – 10m" && Show(4) == "One 1 <1m – <1m",
             $"Fewer than three waits show a dash; most waits first, then by title: {Show(2)} | {Show(3)} | {Show(4)}");
+        // A repository is an owner and a name. Two owners' "app" are two rows, told apart by the owner; a name on its own stays bare.
+        RunnerWait By(string owner, string project, int seconds) => new(owner, 0, project, RunnerWait.Mac, 0, seconds);
+        var same = Charts.Waits([By("one", "app", 60), By("two", "app", 120), By("two", "app", 120), By("two", "site", 60)]);
+        Check(same is [("two/app", 2, "2m", "–", "2m"), ("one/app", 1, "1m", "–", "1m"), ("site", 1, "1m", "–", "1m")],
+            "Two owners with the same repository name: " + string.Join(" | ", same.Select(w => $"{w.Title} {w.Count}")));
         Check(Charts.Waits([]).Length == 0, "No waits");
     }
 }

@@ -18,14 +18,23 @@ public static class Charts
 
     /// Picks the shortest step that gives at most `most` ticks, each on a round local time.
     /// When even one a day is too many, ticks are every second, third, … local midnight.
+    /// A step that has no round time in the range is not taken while a shorter one has: the shorter step's
+    /// ticks are thinned instead (14:15 and 14:45 for 14:05 to 14:55 with room for two).
     public static Axis Time(int from, int to, int offset, int most)
     {
+        most = Math.Max(1, most);
+        (long First, long Step, long Count) finer = default;
         for (int i = 0; ; i++)
         {
             long step = i < Steps.Length ? Steps[i] : (long)Day * (i - Steps.Length + 2);
             long first = from + Mod(-((long)from + offset), step);
             long count = first > to ? 0 : (to - first) / step + 1;
-            if (count > Math.Max(1, most)) continue;
+            if (count > most) { finer = (first, step, count); continue; }
+            if (count == 0 && finer.Count > 0)
+            {
+                long every = (finer.Count + most - 1) / most;
+                (first, step, count) = (finer.First, finer.Step * every, (finer.Count + every - 1) / every);
+            }
             var ticks = new (int At, string Text)[count];
             for (int n = 0; n < count; n++)
             {
@@ -54,14 +63,14 @@ public static class Charts
         int most = Math.Min(240, Math.Clamp(columns, 20, 400));
         if (count > most)
         {
-            // One point for each bucket of the axis, whichever run it is in: the busiest, then the longest queue, then the earliest.
+            // One point for each bucket of the axis, whichever run it is in: the reading with the highest value, running or queued,
+            // so the value that sets Top is always drawn. Then the most running, then the longest queue, then the earliest.
             var kept = new Dictionary<long, (int Run, Observation Reading)>();
             for (int run = 0; run < runs.Count; run++)
                 foreach (var reading in runs[run])
                 {
                     long bucket = ((long)reading.At - start) * most / ((long)to - start + 1);
-                    if (!kept.TryGetValue(bucket, out var held) || reading.Running > held.Reading.Running ||
-                        reading.Running == held.Reading.Running && reading.Queued > held.Reading.Queued)
+                    if (!kept.TryGetValue(bucket, out var held) || Rank(reading).CompareTo(Rank(held.Reading)) > 0)
                         kept[bucket] = (run, reading);
                 }
             runs = [.. kept.Values.GroupBy(k => k.Run).OrderBy(g => g.Key).Select(g => g.Select(k => k.Reading).OrderBy(r => r.At).ToList())];
@@ -73,6 +82,7 @@ public static class Charts
     }
 
     /// Time at or above the limit, full periods and the peak. `plural` names what is counted: "Macs", "runners".
+    /// The first metric warns from a tenth of the rated time, where a busy hour reaches level 2.
     public static (string Title, string Figure, string Note, Tone Tone)[] Metrics(CapacityHistory history, string plural)
     {
         bool rated = history.RatedSeconds > 0, any = history.Samples > 0;
@@ -82,8 +92,8 @@ public static class Charts
         return
         [
             ("Time at or above limit", rated ? Percent(history.FullSeconds, history.RatedSeconds) : "—",
-                rated ? $"{Words.Span(history.FullSeconds)} of {Words.Span(history.RatedSeconds)}" : missing,
-                !rated ? Tone.Muted : history.FullSeconds > 0 ? Tone.Warning : Tone.Plain),
+                !rated ? missing : $"{(history.FullSeconds > 0 ? Words.Span(history.FullSeconds) : "None")} of {Words.Span(history.RatedSeconds)}",
+                !rated ? Tone.Muted : (long)history.FullSeconds * 10 >= history.RatedSeconds ? Tone.Warning : Tone.Plain),
             ("Full periods", rated ? $"{history.Episodes}" : "—",
                 !rated ? missing : history.Episodes > 0 ? $"Longest {Words.Span(history.Longest)}" : "Never full",
                 rated ? Tone.Plain : Tone.Muted),
@@ -142,15 +152,24 @@ public static class Charts
     }
 
     /// Waits for a runner by repository, most waits first. Slow is the wait that 9 in 10 were no longer than.
-    public static (string Title, int Count, string Median, string Slow, string Longest)[] Waits(RunnerWait[] waits) =>
-        [.. waits.GroupBy(w => (w.Owner, w.Project)).Select(g => (g.Key, Sorted: g.Select(w => w.Seconds).Order().ToArray()))
-            .OrderByDescending(g => g.Sorted.Length).ThenBy(g => g.Key.Project, StringComparer.Ordinal).ThenBy(g => g.Key.Owner, StringComparer.Ordinal)
+    /// A repository is an owner and a name. The title is the name, and "owner/name" where two owners share the name.
+    public static (string Title, int Count, string Median, string Slow, string Longest)[] Waits(RunnerWait[] waits)
+    {
+        var shared = waits.GroupBy(w => w.Project, StringComparer.Ordinal).Where(g => g.Select(w => w.Owner).Distinct(StringComparer.Ordinal).Count() > 1)
+            .Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
+        return [.. waits.GroupBy(w => (w.Owner, w.Project))
+            .Select(g => (Title: shared.Contains(g.Key.Project) ? $"{g.Key.Owner}/{g.Key.Project}" : g.Key.Project, Sorted: g.Select(w => w.Seconds).Order().ToArray()))
+            .OrderByDescending(g => g.Sorted.Length).ThenBy(g => g.Title, StringComparer.Ordinal)
             .Select(g =>
             {
                 int n = g.Sorted.Length;
-                return (g.Key.Project, n, Words.Span((int)(((long)g.Sorted[(n - 1) / 2] + g.Sorted[n / 2] + 1) / 2)),
+                return (g.Title, n, Words.Span((int)(((long)g.Sorted[(n - 1) / 2] + g.Sorted[n / 2] + 1) / 2)),
                     n < 3 ? "–" : Words.Span(g.Sorted[(9 * n + 9) / 10 - 1]), Words.Span(g.Sorted[^1]));
             })];
+    }
+
+    private static (int Highest, int Running, int Queued) Rank(Observation reading) =>
+        (Math.Max(reading.Running, reading.Queued), reading.Running, reading.Queued);
 
     /// Same session, later, and no further apart than a missed check allows.
     private static bool Joined(Observation? earlier, Observation later) =>
