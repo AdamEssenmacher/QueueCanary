@@ -435,12 +435,23 @@ internal static partial class ProfileFixtures
         Check(Slow(), $"Waking during the pause: {Seen()}");
         await Refresh(30);
         Check(session.Connection.Current.Issue == "Rate limited" && Slow(), $"Refreshing during the pause reads nothing: {Seen()}");
+        // Another failure takes the message over, and the pause takes it back as soon as the login check works.
+        api.LoginFailure = new FeedException("GitHub timed out");
+        await Refresh(30);
+        api.LoginFailure = null;
+        await Refresh(30);
+        Check(session.Connection.Current.Issue == "Rate limited" && Slow(), $"The pause is still why nothing is read after a failure of another kind: {Seen()}");
         // One repository was told to slow down, so GitHub was reached, and the pause it asked for holds back every read.
         api.OtherFailure = "GitHub timed out";
         await Refresh(301);
         (bool named, string first) = (Slow(), Seen());
         await Refresh(30);
         Check(named && Slow(), $"A rate limit among other failures is named, and refreshing during its pause changes nothing: {first}, then {Seen()}");
+        clock.Advance(600);
+        session.Suspend();
+        session.Resume();
+        Check(session.Bird.Current.Label == "QueueCanary. Connecting to GitHub", $"Waking after the pause ended blames nothing until GitHub answers: {Seen()}");
+        await QuietSession(session);
         api.OtherFailure = null;
         await Refresh(301);
         Check(session.Bird.Current.Mood == Mood.Quiet && session.Summary.Current.Note == "Couldn't check OAHU", $"One repository answered: {Seen()}");
@@ -458,6 +469,11 @@ internal static partial class ProfileFixtures
         api.LoginFailure = new FeedException("Rate limited");
         await Refresh(30);
         Check(Slow(), $"The login check was rate limited: {Seen()}");
+        api.LoginFailure = null;
+        clock.Advance(600);
+        session.SetLive(true);
+        Check(session.Bird.Current.Label == "QueueCanary. Connecting to GitHub", $"Starting over forgets the rate limit: {Seen()}");
+        await QuietSession(session);
         api.LoginFailure = new FeedException("GitHub timed out");
         await Refresh(600);
         Check(session.Bird.Current.Label == "QueueCanary. Can't reach GitHub: GitHub timed out", $"A later failure replaces it: {Seen()}");
