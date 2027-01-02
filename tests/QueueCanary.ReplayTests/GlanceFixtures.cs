@@ -435,9 +435,12 @@ internal static partial class ProfileFixtures
         Check(Slow(), $"Waking during the pause: {Seen()}");
         await Refresh(30);
         Check(session.Connection.Current.Issue == "Rate limited" && Slow(), $"Refreshing during the pause reads nothing: {Seen()}");
+        // One repository was told to slow down, so GitHub was reached, and the pause it asked for holds back every read.
         api.OtherFailure = "GitHub timed out";
         await Refresh(301);
-        Check(session.Bird.Current.Label.StartsWith("QueueCanary. Can't reach GitHub: "), $"A rate limit isn't the whole story: {Seen()}");
+        (bool named, string first) = (Slow(), Seen());
+        await Refresh(30);
+        Check(named && Slow(), $"A rate limit among other failures is named, and refreshing during its pause changes nothing: {first}, then {Seen()}");
         api.OtherFailure = null;
         await Refresh(301);
         Check(session.Bird.Current.Mood == Mood.Quiet && session.Summary.Current.Note == "Couldn't check OAHU", $"One repository answered: {Seen()}");

@@ -43,8 +43,9 @@ public sealed partial class MonitorSession
     private int failures;
     // Hide background readings while the login is unverified, without discarding them.
     private string identityIssue = "";
-    // Whether every read behind the current issue was rate limited. The issue's text can't say:
-    // it also names repositories, and it outlives the readings it was made from.
+    // Whether a rate limit is behind the current issue: GitHub answered a read by asking to slow down,
+    // and the pause that follows holds back every read, whatever else failed beside it. The issue's text
+    // can't say: it also names repositories, and it outlives the readings it was made from.
     private bool rateLimited;
     private readonly TimeProvider clock;
     private static int Seconds(TimeProvider clock) => checked((int)clock.GetUtcNow().ToUnixTimeSeconds());
@@ -314,7 +315,7 @@ public sealed partial class MonitorSession
         int retry = connection.Current.NextRetry;
         if (finished)
         {
-            rateLimited = errors.Length > 0 && errors.All(s => s.Error == "Rate limited");
+            rateLimited = errors.Any(s => s.Error == "Rate limited");
             lastAttempt = now;
             failures = errors.Length == 0 ? 0 : Math.Min(failures + 1, 5);
             retry = failures == 0 ? 0 : Math.Max(now + (15 << failures), polling.WatchedUntil);
