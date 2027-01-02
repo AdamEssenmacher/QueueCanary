@@ -34,6 +34,9 @@ internal sealed class BirdItem(NSStatusBarButton button) : IObserver<Bird>
     /// The bird's own width in points. A badge, when there is one, is drawn to its right.
     internal const int Body = 19;
 
+    /// Up to this point across, only the bird is drawn. The dot of a working bird starts here and overlaps the bird.
+    internal const int Clear = Body - 2;
+
     private static NSImage Draw(NSColor color, Mood mood, string badge, bool stale)
     {
         const int height = 18, body = Body;
@@ -45,7 +48,7 @@ internal sealed class BirdItem(NSStatusBarButton button) : IObserver<Bird>
             if (mood == Mood.Working)
             {
                 NSColor.SystemBlue.SetFill();
-                NSBezierPath.FromOvalInRect(new CGRect(width - 7, 1.5, 6.5, 6.5)).Fill();
+                NSBezierPath.FromOvalInRect(new CGRect(Clear, 1.5, 6.5, 6.5)).Fill();
             }
             if (badge.Length > 0) Symbol(badge, color, 11, new CGRect(body + 1, 0, width - body - 1, height));
             return true;
