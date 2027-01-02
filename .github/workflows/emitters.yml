@@ -1,0 +1,35 @@
+name: QueueCanary emitters
+
+on:
+  # Triggered as ci.yml is. A stacked pull request targets the claude/ branch below it.
+  pull_request:
+    branches: [main, 'claude/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: queuecanary-emitters-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emitters:
+    name: Emitters accept the contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # No submodule: the script fetches the OAHU commit in build/oahu-pins.txt itself.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Build the contracts against the pinned OAHU and run its Swift, Kotlin, Vala and Qt emitters
+        run: |
+          set -o pipefail
+          ./scripts/emit-all.sh | tee emitters.log
+          grep -Fxq 'PASS emitters accept the contracts' emitters.log

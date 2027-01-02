@@ -1,0 +1,4 @@
+# The OAHU commit whose analyzer and emitters judge the contracts in scripts/emit-all.sh.
+# One line: branch, then commit. The hosts branch carries the Swift, Kotlin, Vala and Qt emitters in one tree.
+# The submodule external/oahu has its own pin. The Mac build judges the contracts against that one.
+hosts 5909b635b95547f8d4ba846c26449b80e81f508b

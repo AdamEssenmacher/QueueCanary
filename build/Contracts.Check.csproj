@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The contract files alone, compiled against Core and one OAHU checkout, so an emitter can read them without the app.
+       scripts/emit-all.sh builds this with OahuRoot set to the checkout pinned in oahu-pins.txt; without it, the submodule is used.
+       If a contract file needs anything from the App project, this fails: a contract may use Core and OAHU only. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <AssemblyName>QueueCanary.Contracts.Check</AssemblyName>
+    <RootNamespace>QueueCanary.App</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <Import Project="$(OahuRoot)core/AdamE.Oahu/buildTransitive/AdamE.Oahu.props" />
+  <ItemGroup>
+    <Compile Include="../src/QueueCanary.App/Contracts/*.cs" />
+    <Using Include="AdamE.Oahu" />
+    <Using Include="QueueCanary.Core" />
+    <ProjectReference Include="../src/QueueCanary.Core/QueueCanary.Core.csproj" />
+    <ProjectReference Include="$(OahuRoot)core/AdamE.Oahu/AdamE.Oahu.csproj" />
+    <ProjectReference Include="$(OahuRoot)analyzers/AdamE.Oahu.Analyzers/AdamE.Oahu.Analyzers.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>
