@@ -835,6 +835,8 @@ A pool is an owner plus a kind. Kinds: `macOS` (GitHub-hosted Macs), `Hosted` (a
 
 Tests, `PoolFixtures`, `PASS pools`: label order and case do not split a pool; hosted kinds take reference limits; a set limit; `Seen` only grows and never sets `Limit`; each `Text` form; an incomplete owner reading gives `Complete` false; two owners; empty pools dropped.
 
+As built (`pools`): `Title` is the kind. A job on one of GitHub's Macs is in two pools, `macOS` and `Hosted`, because the hosted limit covers every GitHub-hosted job; a job with no labels on a runner that is not GitHub's is in none. Only running and queued jobs in repositories that were read count. `ReferenceLimits.Macs` and `Hosted` belong to the first entry of `owners`, `ContributorMacs` and `ContributorHosted` to the second; these four pools are never adjustable, and a limit in `Set` for one of them is ignored. Every other pool, a later owner's hosted pools included, is adjustable and takes its limit from `Set`; zero or less sets none. A pool with a limit is listed even when nothing uses it. `Complete` is true when every repository of the owner in `sources` is fresh and was read no more than `HistoryAnalysis.MaxGap` seconds before `now`; `Build` cannot know of a repository that is not in `sources`. `Holders` names the changes whose jobs are running in the pool as the glance names them ("OAHU #1093", "Peerless (main)"), the one with the most jobs first, then by name; a job no change lists goes by its repository. Owners outside `owners` come last, by name. Keys are compared exactly.
+
 #### 2.3.6 `TimelineRules` (Core, `timeline-rules`)
 
 ```csharp
