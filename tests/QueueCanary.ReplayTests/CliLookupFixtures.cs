@@ -1,3 +1,6 @@
+using System.Reflection;
+using System.Text.Json;
+using QueueCanary.Core;
 using QueueCanary.GitHub;
 
 /// Where QueueCanary looks for the GitHub CLI, asked of file systems that exist only here.
@@ -36,6 +39,7 @@ internal static class CliLookupFixtures
         Unix();
         Windows();
         Shims();
+        await FeedPaths();
         await Launches();
         Console.WriteLine("PASS cli lookup");
     }
@@ -121,6 +125,16 @@ internal static class CliLookupFixtures
         Check(CliLookup.Find(file => file == @"C:\Tools\gh.cmd", @"C:\Tools", true) == @"C:\Tools\gh.cmd"
             && CliLookup.Find(file => file == "/usr/bin/gh", null, false) == "/usr/bin/gh"
             && CliLookup.Find(_ => false, "/srv/a", false) is null, "The public lookup gives the same answers");
+        // It reads Program Files from the environment. Set for this check only.
+        const string installed = @"Q:\Fixture Programs\GitHub CLI\gh.exe";
+        string? machine = Environment.GetEnvironmentVariable("ProgramFiles");
+        try
+        {
+            Environment.SetEnvironmentVariable("ProgramFiles", @"Q:\Fixture Programs");
+            Check(CliLookup.Find(file => file == installed, null, true) == installed, "The public lookup follows the environment's Program Files");
+            Check(CliLookup.Find(file => file == installed, "/srv/a", false) is null, "Unix does not read Program Files");
+        }
+        finally { Environment.SetEnvironmentVariable("ProgramFiles", machine); }
     }
 
     /// cmd.exe runs a .cmd file and reads its command line by its own rules.
@@ -131,8 +145,70 @@ internal static class CliLookupFixtures
         Check(CliLookup.ShimArguments(["api", "--method", "GET", "repos/o/r/actions/runs?status=queued&per_page=100"])
             == "\"api\" \"--method\" \"GET\" \"repos/o/r/actions/runs?status=queued&per_page=100\"", "Every argument to a shim is quoted, so & stays in the query");
         Check(CliLookup.ShimArguments(["a b", "c|d>e<f^g"]) == "\"a b\" \"c|d>e<f^g\"", "Quotes make cmd.exe's other characters plain");
-        foreach (string unsafeArgument in new[] { "a\"&calc&\"", "%PATH%", "users/%41", "!x!", "a\nb", "a\rb", @"a\" })
-            Check(CliLookup.ShimArguments(["api", unsafeArgument]) is null, $"A shim is not given {unsafeArgument.ReplaceLineEndings("<line break>")}");
+        foreach (string unsafeArgument in new[] { "a\"&calc&\"", "%PATH%", "users/%PATH%", "100%", "a%4", "a%4g", "a%g4", "%%41", "!x!", "a\nb", "a\rb", @"a\" })
+            Check(CliLookup.ShimArguments(["api", unsafeArgument], _ => false) is null, $"A shim is not given {unsafeArgument.ReplaceLineEndings("<line break>")}");
+
+        // A query's own escapes pass, because cmd.exe keeps a % that names no variable. They do not pass when it would name one.
+        Check(CliLookup.ShimArguments(["api", "users/%41?created=%3E%3d1"], _ => false) == "\"api\" \"users/%41?created=%3E%3d1\"",
+            "An escape of two hexadecimal digits reaches a shim as written");
+        Check(CliLookup.ShimArguments(["api", "a%3E%3Db"], name => name == "3E") is null, "An escape is refused when a variable is named by the text up to the next %");
+        Check(CliLookup.ShimArguments(["api", "a%41%42%43"], name => name == "42") is null, "Every % can start a variable's name, also one that ended another");
+        Check(CliLookup.ShimArguments(["api", "a%41:b%42"], name => name == "41") is null, "A variable's name ends at a colon");
+        Check(CliLookup.ShimArguments(["api", "a%41:b%42"], name => name == "b") is not null && CliLookup.ShimArguments(["api", "a%41"], _ => true) is not null,
+            "A name that is not between two % is not looked up");
+        Check(CliLookup.ShimArguments(["a%41", "b%42"], name => name == "41\" \"b") is null, "The whole line is read, across arguments");
+        foreach (string computed in new[] { "users/%CD%A0", "users/%cd%A0", "a%DATE%41", "a%CD:~0,1%41" })
+            Check(CliLookup.ShimArguments(["api", computed], _ => false) is null, $"A shim is not given {computed}, which cmd.exe would fill in itself");
+        Check(CliLookup.ShimArguments(["api", "users/%CD"], _ => false) is not null && CliLookup.ShimArguments(["api", "a%CD%2"], _ => false) is null,
+            "One escape alone names no variable, and a cut-off escape is refused");
+        // Asked without a list of names, it reads the environment. Set for this check only.
+        Check(CliLookup.ShimArguments(["api", "a%C0FFEE%41"]) is not null, "A name the environment does not hold passes");
+        try
+        {
+            Environment.SetEnvironmentVariable("C0FFEE", "1");
+            Check(CliLookup.ShimArguments(["api", "a%C0FFEE%41"]) is null, "A name the environment holds is refused");
+        }
+        finally { Environment.SetEnvironmentVariable("C0FFEE", null); }
+    }
+
+    /// Answers every read with nothing, and keeps what was asked.
+    private sealed class Recorder : IGitHubApi
+    {
+        public readonly List<string> Paths = [];
+
+        public Task<JsonElement> GetAsync(string path, CancellationToken token)
+        {
+            Paths.Add(path);
+            return Task.FromResult(JsonElement.Parse(path == "user" ? """{"id":1,"login":"o"}"""
+                : path == "rate_limit" ? """{"resources":{"core":{"remaining":1,"limit":1,"reset":1}}}"""
+                : path.Contains("/repos?") ? "[]" : """{"total_count":0,"workflow_runs":[],"jobs":[]}"""));
+        }
+    }
+
+    /// The paths the feeds really ask for. A shim must be able to take each one, or that read never works on Windows.
+    private static async Task FeedPaths()
+    {
+        var api = new Recorder();
+        var feed = new ActionsFeed(api, TimeProvider.System);
+        var owners = new OwnerDiscovery(api, TimeProvider.System);
+        var project = new Repository("r", "o", "r");
+        await feed.FinishedSinceAsync(project, 1_800_000_000, default);
+        await feed.JobsAsync(project, new Workflow(7, 2, 1, "CI", "main", "completed"), default);
+        var read = await feed.RefreshAsync("o", [ProjectSample.Empty(project)], default);
+        Check(read is [{ Fresh: true }], "The fixture's empty answers make a whole read");
+        await owners.BudgetAsync(default);
+        await owners.ListAsync("o", "o", [], default);
+        await owners.ListAsync("o", "An Owner", [], default);
+
+        string[] shapes = ["user", "rate_limit", "created=%3E%3D2027-01-15T08:00:00Z&", "created=2026-12-11T08:00:00Z..2027-01-15T08:00:00Z&",
+            "status=waiting&", "runs?per_page=10", "attempts/2/jobs?", "user/repos?affiliation=owner&", "users/An%20Owner/repos?type=owner&"];
+        foreach (string shape in shapes)
+            Check(api.Paths.Any(path => path.Contains(shape, StringComparison.Ordinal)), $"The feeds ask for a path with {shape}");
+        foreach (string path in api.Paths.Distinct())
+        {
+            string[] arguments = ["api", "--hostname", "github.com", "--method", "GET", path];
+            Check(CliLookup.ShimArguments(arguments, _ => false) == string.Join(' ', arguments.Select(a => $"\"{a}\"")), $"A shim can be given {path}");
+        }
     }
 
     /// GitHubCli with a stand-in for `gh`: a script that answers with what it was given.
@@ -168,8 +244,19 @@ internal static class CliLookupFixtures
             Check(CliLookup.Find(GitHubCli.Runnable, path, false) == script, "A file that may not be run does not hide the CLI after it on PATH");
             Check(CliLookup.Find(File.Exists, path, false) == Path.Combine(plain, "gh"), "The fixture's first file is on PATH ahead of the script");
 
-            var cli = new GitHubCli(() => CliLookup.Find(GitHubCli.Runnable, path, false));
-            var answer = await cli.GetAsync("user/repos?affiliation=owner&per_page=100", default);
+            // The app's own GitHubCli, on a PATH that holds only the fixture's folders. Checked before anything is started,
+            // so a GitHubCli that looks elsewhere fails here and never runs an installed CLI.
+            string? machine = Environment.GetEnvironmentVariable("PATH");
+            JsonElement answer;
+            try
+            {
+                Environment.SetEnvironmentVariable("PATH", path);
+                Check(GitHubCli.Locate() == script, "Locate reads this system's PATH and passes over a file that may not be run");
+                var finder = typeof(GitHubCli).GetField("find", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(new GitHubCli()) as Func<string?>;
+                Check(finder?.Method == ((Func<string?>)GitHubCli.Locate).Method, "The app's GitHubCli asks Locate where the CLI is");
+                answer = await new GitHubCli().GetAsync("user/repos?affiliation=owner&per_page=100", default);
+            }
+            finally { Environment.SetEnvironmentVariable("PATH", machine); }
             Check(answer.GetProperty("count").GetInt32() == 6
                 && answer.GetProperty("arguments").GetString() == "api --hostname github.com --method GET user/repos?affiliation=owner&per_page=100",
                 "The CLI that was found is run with a read-only request, and the query arrives whole");
@@ -177,6 +264,25 @@ internal static class CliLookupFixtures
                 && answer.GetProperty("debug").GetString() == "", "The CLI is told not to prompt, not to look for updates and not to trace");
             var refused = await Failure(new GitHubCli(() => script), "missing");
             Check(refused is { Message: "Access unavailable", NotFound: true }, "A failed request is still read from the CLI's error text");
+
+            // A shim. Here it is a script too, so only the command line made for cmd.exe is held, not cmd.exe.
+            string shim = Path.Combine(real, "gh.cmd"), ran = $"{shim}.ran";
+            File.WriteAllText(shim, """
+                #!/bin/sh
+                echo ran >> "$0.ran"
+                printf '{"count":%s,"path":"%s"}' "$#" "$6"
+
+                """.ReplaceLineEndings("\n"));
+            File.SetUnixFileMode(shim, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var behind = new GitHubCli(() => shim);
+            foreach (string asked in new[] { "repos/o/r/actions/runs?status=completed&created=%3E%3D2026-12-02T00:00:00Z&per_page=100&page=1", "search/issues?q=a b|c&per_page=1" })
+            {
+                var given = await behind.GetAsync(asked, default);
+                Check(given.GetProperty("count").GetInt32() == 6 && given.GetProperty("path").GetString() == asked, $"A shim is given {asked} whole");
+            }
+            var unsafeRead = await Failure(behind, "users/%PATH%");
+            Check(unsafeRead is { Message: "GitHub unavailable", SignInRequired: false, NotFound: false } && File.ReadAllLines(ran).Length == 2,
+                "A path that cmd.exe would change is a failed read, and the shim is not started");
         }
         finally { folder.Delete(true); }
     }

@@ -52,7 +52,37 @@ public static class CliLookup
 
     /// The command line for a shim: every argument in double quotes, which make & | < > ^ and spaces plain.
     /// Null when an argument holds what quotes do not make plain, or what would end the quotes.
-    internal static string? ShimArguments(IReadOnlyCollection<string> arguments) =>
-        arguments.Any(a => a.IndexOfAny(['"', '%', '!', '\r', '\n']) >= 0 || a.EndsWith('\\')) ? null
-            : string.Join(' ', arguments.Select(a => $"\"{a}\""));
+    /// Quotes do not make % plain. It passes only as the escape a query is written with ("%3E"), and only when
+    /// cmd.exe would leave it: cmd.exe reads from one % to the next as a variable's name and keeps a name it does not know.
+    internal static string? ShimArguments(IReadOnlyCollection<string> arguments, Func<string, bool>? defined = null)
+    {
+        if (arguments.Any(a => a.IndexOfAny(['"', '!', '\r', '\n']) >= 0 || a.EndsWith('\\') || !Escapes(a))) return null;
+        string line = string.Join(' ', arguments.Select(a => $"\"{a}\""));
+        return Replaced(line, defined ?? (name => Environment.GetEnvironmentVariable(name) is not null)) ? null : line;
+    }
+
+    /// Every % starts an escape: two hexadecimal digits follow it.
+    private static bool Escapes(string argument)
+    {
+        for (int at = argument.IndexOf('%'); at >= 0; at = argument.IndexOf('%', at + 1))
+            if (at + 2 >= argument.Length || !char.IsAsciiHexDigit(argument[at + 1]) || !char.IsAsciiHexDigit(argument[at + 2])) return false;
+        return true;
+    }
+
+    /// Names cmd.exe gives a value although the environment does not hold them. "%CD%" is also how two escapes can meet.
+    private static readonly string[] Computed =
+        ["CD", "DATE", "TIME", "RANDOM", "ERRORLEVEL", "CMDEXTVERSION", "CMDCMDLINE", "HIGHESTNUMANODENUMBER"];
+
+    /// Whether cmd.exe would put a variable's value into the line: the text between a % and the next one,
+    /// whole or up to a colon (%NAME:~0,1%), is a name it knows. It reads the whole line, across arguments.
+    private static bool Replaced(string line, Func<string, bool> defined)
+    {
+        bool Known(string name) => Computed.Contains(name, StringComparer.OrdinalIgnoreCase) || defined(name);
+        for (int open = line.IndexOf('%'), close; open >= 0 && (close = line.IndexOf('%', open + 1)) >= 0; open = close)
+        {
+            string name = line[(open + 1)..close];
+            if (Known(name) || name.IndexOf(':') is > 0 and int colon && Known(name[..colon])) return true;
+        }
+        return false;
+    }
 }
