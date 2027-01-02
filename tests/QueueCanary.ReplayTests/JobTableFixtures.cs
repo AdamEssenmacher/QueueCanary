@@ -102,13 +102,13 @@ internal static class JobTableFixtures
         [
             // Queued, Waiting, Pending, Requested, Running, Other, Completed; the longer wait first.
             ("attention", "q2 q1 w1 p1 o1 r1 x1 c1"),
-            // Held by a concurrency group, Passed, Queued, Queued, Requested, Running, Waiting for approval, weird.
+            // Held by a concurrency group, Passed, Queued, Queued, Requested, Running, Waiting for approval, Weird.
             ("status", "p1 c1 q1 q2 o1 r1 w1 x1"),
             ("job", "q1 q2 w1 p1 o1 c1 x1 r1"),
             // No change, by key; then Fix the login page; then Ship the docs.
             ("change", "c1 o1 p1 q2 x1 q1 r1 w1"),
             ("repository", "q1 q2 r1 c1 p1 w1 o1 x1"),
-            // Linux, Linux, macOS, macOS, Self-hosted · self-hosted, linux, Self-hosted · self-hosted, macOS, Unknown, Windows.
+            // Linux, Linux, macOS, macOS, Self-hosted · linux, Self-hosted · macOS, Unknown, Windows.
             ("runner", "r1 w1 q1 q2 p1 o1 x1 c1"),
             // The stale repository's clock stopped at 820, so o1 shows 470 seconds and not 650.
             ("time", "c1 o1 x1 p1 r1 w1 q1 q2")
@@ -126,6 +126,22 @@ internal static class JobTableFixtures
             Same(Keys(Build(up, shuffled)), expected, $"Column {column} ascending from a shuffled copy");
             Same(Keys(Build(down, shuffled)), Keys(Build(down)), $"Column {column} descending from a shuffled copy");
         }
+        // The Status and Runner columns sort by the words a row shows, which are those of Words.Status and Words.Runner.
+        TableJob[] worded =
+        [
+            Row("u1", A, "Odd", JobStatus.Other, Runner.Unknown, "arm-runner", 0),
+            Row("f1", A, "Broken", JobStatus.Completed, Runner.Linux, "ubuntu-latest", 0, end: 10, result: "startup_failure"),
+            Row("t1", A, "Slow", JobStatus.Completed, Runner.SelfHosted, "self-hosted, zeta", 0, end: 10, result: "timed_out"),
+            Row("r2", A, "Going", JobStatus.Running, Runner.SelfHosted, "tango", 0),
+            Row("w2", A, "Held", JobStatus.Waiting, Runner.Unknown, "", 0)
+        ];
+        // Running, Startup failure, Timed out, Unknown, Waiting for approval.
+        Same(Keys(Build(Picked("status/all", "column/status"), worded)), "r2 f1 t1 u1 w2", "The Status column sorts by the status words");
+        // arm-runner, Linux, Self-hosted · tango, Self-hosted · zeta, Unknown.
+        Same(Keys(Build(Picked("status/all", "column/runner"), worded)), "u1 f1 r2 t1 w2", "The Runner column sorts by the runner words");
+        Check(worded.Select(r => Words.Status(r.Job.Status, r.Job.Conclusion + r.Job.RawStatus)).SequenceEqual(["Unknown", "Startup failure", "Timed out", "Running", "Waiting for approval"])
+            && worded.Select(r => Words.Runner(r.Job.Runner, r.Job.Labels.Split(", ", StringSplitOptions.RemoveEmptyEntries)))
+                .SequenceEqual(["arm-runner", "Linux", "Self-hosted · zeta", "Self-hosted · tango", "Unknown"]), "Those words");
         // No time is less than none: a start after now ties with a start now, and the key decides.
         TableJob[] early = [Row("n2", A, "Ahead", JobStatus.Queued, Runner.Linux, "", Now + 100), Row("n1", A, "Due", JobStatus.Queued, Runner.Linux, "", Now)];
         Same(Keys(Build(Picked("column/time"), early)), "n1 n2", "A start after now counts as no time");
@@ -326,7 +342,7 @@ internal static class JobTableFixtures
     {
         var jobs = Replay.At(second).ToArray();
         var changes = Replay.Projects.SelectMany(p =>
-            Change.Group(p, Replay.Runs(jobs.Where(j => j.Project == p)), jobs.Where(j => j.Project == p), Replay.Owner)).ToArray();
+            Change.Group(p, Replay.Runs(jobs.Where(j => j.Project == p), second), jobs.Where(j => j.Project == p), Replay.Owner)).ToArray();
         return jobs.Select(j => new TableJob(j, changes.Single(c => c.Project == j.Project && c.Runs.Contains(j.RunId)), j.Project.Watched, false, 0)).ToArray();
     }
 

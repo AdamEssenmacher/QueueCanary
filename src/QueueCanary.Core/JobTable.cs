@@ -172,7 +172,7 @@ public static class JobTable
     }
 
     private static string Seen(TableJob row, int now) =>
-        row.Stale && row.Observed > 0 ? $"Last seen {Glance.Duration(Math.Max(0, now - row.Observed))} ago" : "";
+        row.Stale && row.Observed > 0 ? $"Last seen {Words.Elapsed(row.Observed, now)} ago" : "";
 
     // Every word must be found, each in any field.
     private static bool Finds(string text, TableJob row)
@@ -213,28 +213,11 @@ public static class JobTable
         _ => RunnerText(row.Job)
     };
 
-    // The words the Status and Runner columns sort by.
-    private static string StatusText(Job job) => job.Status switch
-    {
-        JobStatus.Waiting => "Waiting for approval",
-        JobStatus.Pending => "Held by a concurrency group",
-        JobStatus.Completed => job.Conclusion switch
-        {
-            "success" => "Passed", "failure" => "Failed", "cancelled" => "Cancelled", "skipped" => "Skipped",
-            "timed_out" => "Timed out", "" => "Finished", var other => other
-        },
-        JobStatus.Other => job.RawStatus.Length > 0 ? job.RawStatus : "Other",
-        var status => status.ToString()
-    };
+    // The Status and Runner columns sort by the words a row shows. For a status QueueCanary doesn't know, the word is GitHub's own.
+    private static string StatusText(Job job) => Words.Status(job.Status, job.Status == JobStatus.Completed ? job.Conclusion : job.RawStatus);
 
-    private static string RunnerText(Job job) => job.Runner switch
-    {
-        Runner.Mac => "macOS",
-        Runner.Linux => "Linux",
-        Runner.Windows => "Windows",
-        Runner.Unknown => "Unknown",
-        _ => $"Self-hosted · {job.Labels}"
-    };
+    private static string RunnerText(Job job) =>
+        Words.Runner(job.Runner, job.Labels.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
 
     private static TableJob? Place(Workflow run, TableJob[] jobs) =>
         jobs.FirstOrDefault(j => j.Change?.Runs.Contains(run.Id) == true) is { } listed
