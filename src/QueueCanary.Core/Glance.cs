@@ -1,11 +1,14 @@
 namespace QueueCanary.Core;
 
-public enum Mood { Quiet, Working, Waiting, Failed, Offline }
+// The order is not saved anywhere. Nothing reports NeedsYou yet.
+public enum Mood { Quiet, Working, Waiting, NeedsYou, Failed, Offline }
 
 /// The menu bar icon. Text sits beside it, and Label is for VoiceOver and the tooltip.
-public sealed record Bird(Mood Mood, string Text, string Label);
+/// Count is what a badge shows. Stale means the last good reading is old, so the bird is drawn hollow.
+public sealed record Bird(Mood Mood, string Text, string Label, int Count = 0, bool Stale = false);
 
-public enum GlanceSection { Waiting, Failed, Running, Folded }
+// Rows sort by section, so NeedsYou comes first. No row is put there yet.
+public enum GlanceSection { NeedsYou, Waiting, Failed, Running, Folded }
 
 /// One change in the popover. Text is ready to show, so every platform says the same thing.
 public sealed record GlanceRow(string Id, GlanceSection Section, string Title, string Subtitle, string Time,

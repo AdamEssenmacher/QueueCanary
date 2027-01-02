@@ -151,6 +151,78 @@ public sealed partial class AppDelegate
             button.ToolTip == session.Bird.Current.Label && button.AccessibilityLabel == session.Bird.Current.Label, $"Bird {mood} {text}: {session.Bird.Current}, title \"{button.Title}\", tip {button.ToolTip}, label {button.AccessibilityLabel}, image {button.Image != null}");
     }
 
+    /// What is drawn between two points across the image. Shape is how opaque each pixel is. Color is the middle red,
+    /// green and blue of the pixels that are more than half opaque. With no such pixel it is far from every real color.
+    private static (byte[] Shape, int[] Color) Paint(AppKit.NSImage image, int from, int to)
+    {
+        using var bitmap = new AppKit.NSBitmapImageRep(image.AsTiff() ?? throw new InvalidOperationException("The bird has no pixels"));
+        int scale = (int)(bitmap.PixelsWide / image.Size.Width);
+        var shape = new List<byte>();
+        var solid = new List<AppKit.NSColor>();
+        for (int y = 0; y < bitmap.PixelsHigh; y++)
+        for (int x = from * scale; x < Math.Min(to * scale, (int)bitmap.PixelsWide); x++)
+        {
+            var color = bitmap.ColorAt(x, y);
+            shape.Add((byte)Math.Round((color?.AlphaComponent ?? 0) * 255));
+            if (shape[^1] > 127)
+                solid.Add(color!.UsingColorSpace(AppKit.NSColorSpace.SRGBColorSpace) ?? throw new InvalidOperationException("A pixel has no red, green and blue"));
+        }
+        int Middle(Func<AppKit.NSColor, double> part) =>
+            solid.Count == 0 ? -255 : (int)Math.Round(solid.Select(part).Order().ElementAt(solid.Count / 2) * 255);
+        return ([.. shape], [Middle(c => c.RedComponent), Middle(c => c.GreenComponent), Middle(c => c.BlueComponent)]);
+    }
+
+    /// Nothing reports NeedsYou or a stale reading yet, so these states are drawn straight onto the status item.
+    private void CheckNewBirdStates()
+    {
+        var button = status.Button!;
+        var item = new BirdItem(button);
+        (byte[] Body, byte[] Badge, int[] Color, int[] BadgeColor, string Title, bool Template) Draw(Bird bird)
+        {
+            item.OnNext(bird);
+            var image = button.Image ?? throw new InvalidOperationException($"No image for {bird}");
+            Check(button.ToolTip == bird.Label && button.AccessibilityLabel == bird.Label, $"Label of {bird}");
+            var (body, badge) = (Paint(image, 0, BirdItem.Body), Paint(image, BirdItem.Body, (int)image.Size.Width));
+            // The bird's color is read where nothing else is drawn. A hollow bird has fewer solid pixels than the dot that overlaps it.
+            return (body.Shape, badge.Shape, Paint(image, 0, BirdItem.Clear).Color, badge.Color, button.Title.Trim(), image.Template);
+        }
+        static int Ink(byte[] paint) => paint.Count(alpha => alpha > 127);
+        // The largest difference in red, green or blue, out of 255. Orange and red are about 90 apart in green.
+        static int Apart(int[] one, int[] other) => one.Zip(other, (a, b) => Math.Abs(a - b)).Max();
+        const int close = 12, far = 40;
+        static string Rgb(int[] color) => string.Join(' ', color);
+
+        const string label = "QueueCanary. 1 change needs your approval";
+        var waiting = Draw(new(Mood.Waiting, "Waiting 8m", "QueueCanary. A job has waited"));
+        var failed = Draw(new(Mood.Failed, "Peerless failed", "QueueCanary. A change failed"));
+        var offline = Draw(new(Mood.Offline, "", "QueueCanary. Can't reach GitHub"));
+        var needs = Draw(new(Mood.NeedsYou, "1 needs you", label, 1));
+        Check(needs is { Title: "1 needs you", Template: false }, $"NeedsYou title \"{needs.Title}\", template {needs.Template}");
+        // An approval is a warning, not a failure: Waiting's color on the bird and on the badge, and never Failed's.
+        Check(Apart(needs.Color, waiting.Color) <= close && Apart(needs.BadgeColor, waiting.Color) <= close,
+            $"NeedsYou has Waiting's color: bird {Rgb(needs.Color)}, badge {Rgb(needs.BadgeColor)}, Waiting {Rgb(waiting.Color)}");
+        Check(Apart(needs.Color, failed.Color) >= far && Apart(needs.BadgeColor, failed.BadgeColor) >= far,
+            $"NeedsYou does not have Failed's color: bird {Rgb(needs.Color)}, badge {Rgb(needs.BadgeColor)}, Failed {Rgb(failed.Color)}");
+        Check(Ink(needs.Badge) > 0, "NeedsYou has a badge");
+        foreach (var (mood, badge) in new[] { (Mood.Waiting, waiting.Badge), (Mood.Failed, failed.Badge), (Mood.Offline, offline.Badge) })
+            Check(Ink(badge) > 0 && !needs.Badge.SequenceEqual(badge), $"NeedsYou's badge is not {mood}'s");
+        Check(needs.Body.SequenceEqual(waiting.Body), "NeedsYou keeps the filled bird");
+        Check(Draw(new(Mood.NeedsYou, "", label, 3)).Title == "3", "Without text, NeedsYou shows its count");
+        Check(Draw(new(Mood.NeedsYou, "", label)).Title == "" && Draw(new(Mood.Failed, "", label, 3)).Title == "",
+            "No count means no number, and only NeedsYou falls back to it");
+
+        foreach (var mood in Enum.GetValues<Mood>())
+        {
+            var bird = new Bird(mood, mood is Mood.Quiet or Mood.Working or Mood.Offline ? "" : "Some text", $"QueueCanary. {mood}", 2);
+            var (fresh, stale) = (Draw(bird), Draw(bird with { Stale = true }));
+            Check(Ink(stale.Body) > 0 && Ink(stale.Body) < Ink(fresh.Body), $"A stale {mood} bird is hollow: {Ink(stale.Body)} against {Ink(fresh.Body)}");
+            Check(stale.Badge.SequenceEqual(fresh.Badge) && stale.Title == fresh.Title && stale.Template == fresh.Template,
+                $"A stale {mood} bird keeps its badge and text, and follows the menu bar only if the fresh one does");
+            Check(Apart(stale.Color, fresh.Color) <= close && Apart(stale.BadgeColor, fresh.BadgeColor) <= close,
+                $"A stale {mood} bird keeps its color: bird {Rgb(stale.Color)} against {Rgb(fresh.Color)}, badge {Rgb(stale.BadgeColor)} against {Rgb(fresh.BadgeColor)}");
+        }
+    }
+
     private async Task ExerciseHost()
     {
         try
@@ -264,6 +336,7 @@ public sealed partial class AppDelegate
             await Task.Delay(100);
             CheckScreens(0);
             await CheckBird(Mood.Waiting, "Waiting 8m");
+            CheckNewBirdStates();
             new BirdItem(status.Button!).OnNext(new(Mood.Quiet, "", "QueueCanary. Nothing needs you"));
             Check(status.Button!.Image is { Template: true }, "Quiet bird follows the menu bar");
             Console.WriteLine("PASS bird states");
