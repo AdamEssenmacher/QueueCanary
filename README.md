@@ -24,7 +24,7 @@ git submodule update --init --recursive
 open "$HOME/Applications/QueueCanary.app"
 ```
 
-Live mode uses the active github.com account in `gh`. The app looks for GitHub CLI at `/opt/homebrew/bin/gh`, `/usr/local/bin/gh` or `/usr/bin/gh`. It runs read-only `gh api` requests. The CLI handles credentials. QueueCanary never requests a token.
+Live mode uses the active github.com account in `gh`. The app looks for `gh` in the folders on `PATH`, then at `/opt/homebrew/bin/gh`, `/usr/local/bin/gh`, `/usr/bin/gh` and `/home/linuxbrew/.linuxbrew/bin/gh`. An app opened from Finder gets a short `PATH`, so on a Mac it is usually found at one of the fixed places. On Windows the shared code looks for `gh.exe` or `gh.cmd` on `PATH`, then for `%ProgramFiles%\GitHub CLI\gh.exe`; no Windows front end exists yet. It runs read-only `gh api` requests. The CLI handles credentials. QueueCanary never requests a token.
 
 Phones and browsers have no GitHub CLI. For those, the shared code can also read GitHub itself over HTTPS with a token the app holds (`GitHubHttp`). It sends the token only to `api.github.com`, makes only GET requests, and reuses unchanged answers, which GitHub does not count against the hourly limit. No front end uses it yet.
 

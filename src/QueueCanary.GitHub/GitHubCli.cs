@@ -12,24 +12,46 @@ public interface IGitHubApi
 /// GitHub CLI owns authentication. Only parsed response bodies cross this boundary.
 public sealed class GitHubCli : IGitHubApi
 {
-    private static readonly string[] Paths = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"];
+    private readonly Func<string?> find;
+
+    public GitHubCli() : this(Locate) { }
+
+    /// Fixtures say where the CLI is, so no test runs the one that is installed.
+    internal GitHubCli(Func<string?> find) => this.find = find;
+
+    /// The CLI a request would run, or null when this machine has none. It is looked up for every request,
+    /// so a CLI installed while the app runs is found.
+    public static string? Locate() =>
+        CliLookup.Find(Runnable, Environment.GetEnvironmentVariable("PATH"), OperatingSystem.IsWindows());
+
+    /// A shell passes over a file it may not run, so a stray `gh` earlier on PATH does not hide the real one.
+    internal static bool Runnable(string file)
+    {
+        if (!File.Exists(file)) return false;
+        if (OperatingSystem.IsWindows()) return true;
+        try { return (File.GetUnixFileMode(file) & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
 
     public async Task<JsonElement> GetAsync(string path, CancellationToken cancellation)
     {
-        var binary = Paths.FirstOrDefault(File.Exists) ?? throw new FeedException("GitHub CLI missing");
+        var binary = find() ?? throw new FeedException("GitHub CLI missing");
+        string[] arguments = ["api", "--hostname", "github.com", "--method", "GET", path];
         var start = new ProcessStartInfo(binary)
         {
-            ArgumentList = { "api", "--hostname", "github.com", "--method", "GET", path },
             UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
             WorkingDirectory = Path.GetTempPath()
         };
+        // cmd.exe runs a .cmd shim and would read the & of a query as the end of the command. Quote for it, or send nothing.
+        if (CliLookup.Shim(binary)) start.Arguments = CliLookup.ShimArguments(arguments) ?? throw new FeedException("GitHub unavailable");
+        else foreach (string argument in arguments) start.ArgumentList.Add(argument);
         start.Environment["GH_PROMPT_DISABLED"] = "1";
         start.Environment["GH_NO_UPDATE_NOTIFIER"] = "1";
         start.Environment.Remove("GH_DEBUG");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(TimeSpan.FromSeconds(18));
         cancellation.ThrowIfCancellationRequested();
-        using var process = Process.Start(start) ?? throw new FeedException("Cannot launch gh");
+        using var process = Launch(start);
         try
         {
             var body = process.StandardOutput.ReadToEndAsync(timeout.Token);
@@ -46,6 +68,13 @@ public sealed class GitHubCli : IGitHubApi
             cancellation.ThrowIfCancellationRequested();
             throw new FeedException("GitHub timed out");
         }
+    }
+
+    /// The file can go, or prove not to be a program, between the lookup and here.
+    private static Process Launch(ProcessStartInfo start)
+    {
+        try { return Process.Start(start) ?? throw new FeedException("Cannot launch gh"); }
+        catch (System.ComponentModel.Win32Exception) { throw new FeedException("Cannot launch gh"); }
     }
 
     internal static FeedException ClassifyError(string error)
