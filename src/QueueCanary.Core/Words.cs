@@ -87,16 +87,19 @@ public static class Words
     }
 
     /// The kind of runner a job asked for. A self-hosted runner is told apart by its other labels: "Self-hosted · linux, x64".
-    public static string Runner(Runner runner, string[] labels) => runner switch
+    /// A runner QueueCanary cannot place is named by its labels alone ("ubuntu-26.04"), and is "Unknown" only without any.
+    public static string Runner(Runner runner, string[] labels)
     {
-        Core.Runner.Mac => "macOS",
-        Core.Runner.Linux => "Linux",
-        Core.Runner.Windows => "Windows",
-        Core.Runner.SelfHosted or Core.Runner.SelfHostedMac => string.Join(" · ", new[] { "Self-hosted", string.Join(", ",
-            labels.Select(l => l.Trim()).Where(l => l.Length > 0 && !l.Equals("self-hosted", StringComparison.OrdinalIgnoreCase))) }
-            .Where(part => part.Length > 0)),
-        _ => "Unknown"
-    };
+        string named = string.Join(", ", labels.Select(l => l.Trim()).Where(l => l.Length > 0 && !l.Equals("self-hosted", StringComparison.OrdinalIgnoreCase)));
+        return runner switch
+        {
+            Core.Runner.Mac => "macOS",
+            Core.Runner.Linux => "Linux",
+            Core.Runner.Windows => "Windows",
+            Core.Runner.SelfHosted or Core.Runner.SelfHostedMac => named.Length == 0 ? "Self-hosted" : $"Self-hosted · {named}",
+            _ => named.Length == 0 ? "Unknown" : named
+        };
+    }
 
     /// How old the readings are. Updated is when the last good reading was taken, or 0 for never. Retry is when the next
     /// attempt is due after a failed one. The demo and a check that is running now say nothing about a next try.

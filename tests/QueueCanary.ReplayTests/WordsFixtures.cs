@@ -53,7 +53,8 @@ internal static class WordsFixtures
         Same(Words.Elapsed(int.MinValue, int.MaxValue), Words.Span(int.MaxValue), "Elapsed over the whole range");
 
         foreach (var (n, text) in new[] { (0, "0 jobs"), (1, "1 job"), (2, "2 jobs") }) Same(Words.Count(n, "job"), text, $"Count({n})");
-        foreach (var (noun, text) in new[] { ("repository", "2 repositories"), ("branch", "2 branches"), ("day", "2 days"), ("Mac", "2 Macs") })
+        foreach (var (noun, text) in new[] { ("repository", "2 repositories"), ("branch", "2 branches"), ("day", "2 days"), ("Mac", "2 Macs"),
+            ("status", "2 statuses"), ("box", "2 boxes"), ("push", "2 pushes"), ("check", "2 checks") })
             Same(Words.Count(2, noun), text, $"Count of {noun}");
         Same(Words.Count(1, "repository"), "1 repository", "Count of one repository");
     }
@@ -77,6 +78,9 @@ internal static class WordsFixtures
         Same(Words.Day(At(2026, 12, 11, 23, 0), now, 0), "yesterday", "Day late yesterday");
         Same(Words.Day(At(2026, 12, 11, 23, 0), now, 2 * Hour), "today", "Day late yesterday, seen two hours east");
         Same(Words.Day(At(2026, 12, 12, 0, 30), now, -Hour), "yesterday", "Day early today, seen one hour west");
+        // The offset moves now as well: 23:30 UTC on the 12th is already the 13th one hour east.
+        Same(Words.Day(At(2026, 12, 12, 10, 0), At(2026, 12, 12, 23, 30), Hour), "yesterday", "Day this morning, seen late and one hour east");
+        Same(Words.Day(At(2026, 12, 12, 10, 0), At(2026, 12, 13, 0, 30), -Hour), "today", "Day yesterday morning, seen early and one hour west");
         Same(Words.Day(At(2026, 12, 10, 12, 0), now, 0), "Thu", "Day two days back");
         Same(Words.Day(At(2026, 12, 7, 10, 0), now, 0), "Mon", "Day five days back");
         Same(Words.Day(At(2026, 12, 6, 10, 0), now, 0), "Sun", "Day six days back");
@@ -115,7 +119,9 @@ internal static class WordsFixtures
             (Runner.SelfHosted, ["a", "b"], "Self-hosted · a, b"), (Runner.SelfHosted, ["self-hosted", "linux", "x64"], "Self-hosted · linux, x64"),
             (Runner.SelfHostedMac, ["Self-Hosted", " macOS", "ARM64 ", ""], "Self-hosted · macOS, ARM64"),
             (Runner.SelfHosted, ["self-hosted"], "Self-hosted"), (Runner.SelfHosted, [], "Self-hosted"),
-            (Runner.Unknown, [], "Unknown"), (Runner.Unknown, ["big-runner"], "Unknown")
+            // A hosted image off the short list, a larger runner or a group: the labels are all there is to say.
+            (Runner.Unknown, ["ubuntu-26.04"], "ubuntu-26.04"), (Runner.Unknown, ["big-runner", " gpu ", ""], "big-runner, gpu"),
+            (Runner.Unknown, [], "Unknown"), (Runner.Unknown, ["", " "], "Unknown")
         })
             Same(Words.Runner(runner, labels), text, $"Runner({runner}, {string.Join("+", labels)})");
     }
@@ -143,6 +149,8 @@ internal static class WordsFixtures
         Same(Fresh(retry: now - 60), "Updated 3m ago", "Freshness when the next try has passed");
 
         Check(Words.Meter(3, 5, false, "Macs") == ("Unknown", Tone.Muted), "Meter with an unknown count");
+        Check(Words.Meter(3, 0, false, "Macs") == ("Unknown", Tone.Muted), "Meter with an unknown count and an unknown limit");
+        Check(Words.Meter(5, 5, false, "Macs") == ("Unknown", Tone.Muted), "Meter with an unknown count that would be full");
         Check(Words.Meter(3, 0, true, "Macs") == ("3 running", Tone.Plain), "Meter with an unknown limit");
         Check(Words.Meter(5, 5, true, "Macs") == ("Full", Tone.Warning), "Meter at its limit");
         Check(Words.Meter(6, 5, true, "Macs") == ("Full", Tone.Warning), "Meter over its limit");
@@ -167,7 +175,10 @@ internal static class WordsFixtures
             (JobStatus.Completed, "success", Glyph.Check, Tone.Good), (JobStatus.Completed, "", Glyph.Check, Tone.Good),
             (JobStatus.Completed, "failure", Glyph.Cross, Tone.Bad), (JobStatus.Completed, "timed_out", Glyph.Cross, Tone.Bad),
             (JobStatus.Completed, "startup_failure", Glyph.Cross, Tone.Bad), (JobStatus.Completed, "cancelled", Glyph.Slash, Tone.Muted),
-            (JobStatus.Completed, "skipped", Glyph.Minus, Tone.Muted), (JobStatus.Completed, "neutral", Glyph.Minus, Tone.Muted)
+            (JobStatus.Completed, "skipped", Glyph.Minus, Tone.Muted), (JobStatus.Completed, "neutral", Glyph.Minus, Tone.Muted),
+            // A result only counts once the job has finished.
+            (JobStatus.Running, "failure", Glyph.Play, Tone.Active), (JobStatus.Queued, "failure", Glyph.Clock, Tone.Warning),
+            (JobStatus.Waiting, "failure", Glyph.Hourglass, Tone.Muted), (JobStatus.Running, "success", Glyph.Play, Tone.Active)
         })
             Check(Looks.Of(status, result) == (glyph, tone), $"Look of a job that is {status} \"{result}\"");
 
