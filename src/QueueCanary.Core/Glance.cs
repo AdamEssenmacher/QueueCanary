@@ -16,6 +16,8 @@ public sealed record GlanceRow(string Id, GlanceSection Section, string Title, s
 {
     /// Runs whose failure this row reports, with their attempts.
     public (long Run, int Attempt)[] Failures { get; init; } = [];
+    /// What the change is waiting for. Nothing for a change that isn't, and for someone else's.
+    public CauseKind Cause { get; init; }
 }
 
 /// What one repository last reported. Jobs can include finished ones from memory.
@@ -34,6 +36,15 @@ public sealed record GlanceInput(GlanceSource[] Sources, RunnerPool[] Pools, Pas
     /// Whether rows can link to GitHub. The demo's runs don't exist there.
     public bool Links { get; init; } = true;
     public Func<long, bool> Unseen { get; init; } = _ => false;
+    // What Causes reads beyond the readings. Nothing sets these yet, so no row is blamed on them.
+    /// Runner pools as Pools.Build gives them. Only a limit the user set makes one full.
+    public Pool[] Runners { get; init; } = [];
+    public Incident Incident { get; init; } = new(false, "", "", 0);
+    public Approval[] Approvals { get; init; } = [];
+    /// Whether the viewer may push to a repository, and so approve a fork's runs there.
+    public Func<Repository, bool> CanPush { get; init; } = _ => false;
+    /// Seconds to add to UTC for the viewer's clock.
+    public int Offset { get; init; }
 }
 
 /// The popover's rows, its folded line and the bird, worked out from one set of readings.
@@ -42,8 +53,6 @@ public sealed record Glance(Bird Bird, GlanceRow[] Rows, string Folded)
     public const int Day = 86400;
     // Long enough for GitHub to start a follow-up workflow.
     private const int Settle = 30;
-    // GitHub usually hands a free runner out within seconds.
-    private const int SoonSeconds = 120;
 
     public static Glance Build(GlanceInput input, int now) => new Builder(input, now).Build();
 
@@ -159,25 +168,16 @@ public sealed record Glance(Bird Bird, GlanceRow[] Rows, string Folded)
             var open = jobs.Where(j => j.Status != JobStatus.Completed).ToArray();
             var queued = open.Where(j => j.Status == JobStatus.Queued).OrderBy(Queued).ToArray();
             var late = queued.Where(j => now - Queued(j) > input.Past.Usual(j)).ToArray();
-            // Unwatched repositories are checked too rarely to say that a job is still queued.
-            if (late.Length > 0 && source is { Fresh: true, Project.Watched: true }) wait = now - Queued(late[0]);
+            // While GitHub can't be reached nothing is explained, and nobody else's change is shown as holding a runner.
+            bool offline = input.Offline.Length > 0;
+            var cause = Causes.Of(new(change, jobs, change.Deciding, input.Sources, input.Pools, input.Runners, input.Past, input.Incident,
+                input.Approvals, input.CanPush(change.Project)) { Offset = input.Offset }, now, offline ? null : holders, owners);
+            // Only a wait for a runner counts, in a repository that is checked often enough to say the job is still queued.
+            if (late.Length > 0 && cause.Counts) wait = now - Queued(late[0]);
             bool running = open.Any(j => j.Status == JobStatus.Running) ||
                 open.Length == 0 && change.Deciding.Any(r => r.Status == "in_progress");
-
-            var reasons = new List<string>();
-            string hint = "";
-            if (input.Offline.Length > 0) { }
-            else if (!source.Fresh) reasons.Add("This repository couldn't be checked, so this may have changed.");
-            else
-            {
-                foreach (var kind in queued.GroupBy(RunnerWait.KindOf))
-                {
-                    var (reason, frees) = Explain(change, kind.ToArray());
-                    reasons.Add(reason);
-                    if (hint.Length == 0) hint = frees;
-                }
-                reasons.AddRange(Held(change, open));
-            }
+            // A change that isn't waiting still says when its repository couldn't be checked.
+            string reason = offline ? "" : cause.Kind == CauseKind.Nothing && !source.Fresh ? Causes.Unchecked : cause.Reason;
 
             var section = running && late.Length == 0 ? GlanceSection.Running : GlanceSection.Waiting;
             order = StartOf(source, change);
@@ -196,8 +196,8 @@ public sealed record Glance(Bird Bird, GlanceRow[] Rows, string Folded)
             }
             var first = section == GlanceSection.Waiting ? queued.FirstOrDefault() ?? open.FirstOrDefault() : null;
             return new(change.Id, section, change.Title, Join(Place(change), done), time, problem,
-                string.Join("\n", reasons), hint, problem.Length > 0 ? FailedLink(change, failures, jobs)
-                    : input.Links && first is { Url.Length: > 0 } ? first.Url : Link(change), change.Status, true) { Failures = failures };
+                reason, offline ? "" : cause.Hint, problem.Length > 0 ? FailedLink(change, failures, jobs)
+                    : input.Links && first is { Url.Length: > 0 } ? first.Url : Link(change), change.Status, true) { Failures = failures, Cause = cause.Kind };
         }
 
         private static int Queued(Job job) => job.QueuedAt ?? job.Since;
@@ -290,94 +290,6 @@ public sealed record Glance(Bird Bird, GlanceRow[] Rows, string Folded)
                 most = Math.Max(most, left);
             }
             return most == 0 || !source.Fresh ? "" : $"~{Math.Max(1, (most + 59) / 60)}m left";
-        }
-
-        private static IEnumerable<string> Held(Change change, Job[] open)
-        {
-            int approvals = open.Count(j => j.Status == JobStatus.Waiting), behind = open.Count(j => j.Status == JobStatus.Pending);
-            var bare = change.Deciding.Where(r => r.Active && !open.Any(j => j.RunId == r.Id)).ToArray();
-            if (approvals > 0 || change.Deciding.Any(r => r.Conclusion == "action_required") || bare.Any(r => r.Status == "waiting"))
-                yield return "Needs approval.";
-            if (behind > 0 || bare.Any(r => r.Status == "pending")) yield return "Waiting for an earlier run.";
-            if (open.Any(j => j.Status is JobStatus.Requested or JobStatus.Other) || bare.Any(r => r.Status is "queued" or "requested"))
-                yield return "GitHub hasn't put this in line for a runner yet.";
-        }
-
-        /// What keeps these jobs from starting. They all need the same kind of runner.
-        private (string Reason, string Hint) Explain(Change change, Job[] queued)
-        {
-            var job = queued[0];
-            bool mac = job.Runner == Runner.Mac;
-            string noun = mac ? "Mac" : job.Hosted ? "hosted runner" :
-                job.Runner is Runner.SelfHosted or Runner.SelfHostedMac ? "self-hosted runner" : job.Labels.Length > 0 ? $"runner labeled {job.Labels}" : "runner";
-            string need = $"{Count(queued.Length, "job")} {(queued.Length == 1 ? "needs" : "need")} a {noun}.";
-            string owner = job.Project.Owner;
-            var busy = input.Sources.Where(s => s.Fresh && s.Project.Owner == owner)
-                .SelectMany(s => s.Jobs.Where(j => j.Status == JobStatus.Running).Select(j => (Job: j, s.Observed)))
-                .DistinctBy(x => x.Job.Id).ToArray();
-
-            if (!job.Hosted)
-            {
-                var alike = busy.Where(x => RunnerWait.KindOf(x.Job) == RunnerWait.KindOf(job)).Select(x => x.Job).ToArray();
-                return (alike.Length == 0 ? $"{need} QueueCanary can't tell whether one is online."
-                    : $"{need} {Holders(change, alike)}. QueueCanary can't tell how many there are.", "");
-            }
-
-            var pool = input.Pools.FirstOrDefault(p => p.Owner == owner) ?? new(owner, 0, 0, false);
-            var macs = busy.Where(x => x.Job.Runner == Runner.Mac).ToArray();
-            var hosted = busy.Where(x => x.Job.Hosted).ToArray();
-            bool macsFull = mac && pool.Macs > 0 && macs.Length >= pool.Macs;
-            if (macsFull || pool.Hosted > 0 && hosted.Length >= pool.Hosted)
-            {
-                var (held, limit) = macsFull ? (macs, pool.Macs) : (hosted, pool.Hosted);
-                // Background readings are minutes old, so some of those jobs may have ended.
-                bool sure = held.Count(x => now - x.Observed <= HistoryAnalysis.MaxGap) >= limit;
-                var using_ = held.Select(x => x.Job).ToArray();
-                var groups = Group(using_);
-                string what = macsFull ? $"{limit}" : $"{limit} hosted runners";
-                string probably = sure ? "" : "probably ";
-                string reason = groups.Length == 1
-                    ? $"{need} {(groups[0].Change == change.Id ? "Its own jobs are" : groups[0].Name + " is")} {probably}using all {what}."
-                    : $"{need} All {what} are {probably}busy: {Share(change, groups)}.";
-                return (reason, sure ? Frees(using_) : "");
-            }
-            if (pool.Hosted == 0 || mac && pool.Macs == 0)
-                return ($"{need} QueueCanary doesn't know {owner}'s limits, so it can't tell what's in the way.", "");
-            if (!pool.Complete)
-                return ($"{need} At least {(mac ? $"{macs.Length} of {pool.Macs}" : $"{hosted.Length} of {pool.Hosted}")} are busy. QueueCanary can't tell about the rest until every repository is checked.", "");
-            return (now - Queued(job) < SoonSeconds ? $"{need} One looks free, so it should start soon."
-                : $"{need} One looks free, so QueueCanary can't tell what's in the way.", "");
-        }
-
-        private (string Change, string Name, int Count)[] Group(Job[] jobs) => jobs
-            .GroupBy(j => owners.GetValueOrDefault((j.Project, j.RunId)))
-            .Select(g =>
-            {
-                if (g.Key != null) holders.Add(g.Key.Id);
-                return (g.Key?.Id ?? "", g.Key == null ? g.First().Project.ShortName : g.Key.Name.StartsWith('#') ? $"{g.Key.Project.ShortName} {g.Key.Name}" : $"{g.Key.Project.ShortName} ({g.Key.Name})", g.Count());
-            })
-            .OrderByDescending(g => g.Item3).ThenBy(g => g.Item2, StringComparer.Ordinal).ToArray();
-
-        private static string Share(Change change, (string Change, string Name, int Count)[] groups)
-        {
-            var parts = groups.Take(groups.Length > 3 ? 2 : 3)
-                .Select(g => $"{g.Count} in {(g.Change == change.Id ? "this change" : g.Name)}").ToList();
-            if (groups.Length > 3) parts.Add($"{groups.Skip(2).Sum(g => g.Count)} elsewhere");
-            return string.Join(", ", parts[..^1]) + " and " + parts[^1];
-        }
-
-        private string Holders(Change change, Job[] jobs)
-        {
-            var groups = Group(jobs);
-            string first = groups[0].Change == change.Id ? "This change" : groups[0].Name;
-            return groups.Length == 1 ? $"{first} is using {jobs.Length}" : $"{first} and {groups.Length - 1} more are using {jobs.Length}";
-        }
-
-        // The soonest known finish. A job past its usual time says nothing.
-        private string Frees(Job[] running)
-        {
-            var left = running.Where(j => j.StartedAt != null).Select(j => input.Past.Job(j) - (now - j.StartedAt)).Where(s => s > 0).ToArray();
-            return left.Length == 0 ? "" : $"One usually frees up in about {Math.Max(1, (left.Min()!.Value + 59) / 60)}m.";
         }
     }
 }
