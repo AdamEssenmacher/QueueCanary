@@ -10,8 +10,12 @@ public sealed record RunnerWait(string Owner, long JobId, string Project, string
         Runner.Mac => Mac,
         Runner.Linux or Runner.Windows => Hosted,
         // Jobs that ask for the same labels compete for the same self-hosted or custom runners.
-        _ => string.Join(", ", job.Labels.ToLowerInvariant().Split(',', StringSplitOptions.TrimEntries).Order(StringComparer.Ordinal))
+        _ => LabelKind(job.Labels)
     };
+
+    /// Labels in lower case, sorted and joined, so that their order, spacing and case do not split a pool.
+    public static string LabelKind(string labels) =>
+        string.Join(", ", labels.ToLowerInvariant().Split(',', StringSplitOptions.TrimEntries).Order(StringComparer.Ordinal));
 
     /// Null unless a runner really took the job after it queued. How the job ended doesn't matter.
     /// Rerunning failed jobs carries the passed ones over with their old start time, which is before the new job was created.

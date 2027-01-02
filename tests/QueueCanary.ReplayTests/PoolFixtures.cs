@@ -75,8 +75,8 @@ internal static class PoolFixtures
             Task(Home, runner: Runner.SelfHostedMac, labels: "self-hosted, macOS, ARM64"), Task(Home, runner: Runner.Unknown, labels: "big-runner") })
             Check(Pools.KindOf(job) == RunnerWait.KindOf(job), $"KindOf forwards for {job.Labels}");
 
-        // Label order, spacing and case do not split a pool. Another label does.
-        var pools = Build([Source(Home, [Own(Home), Own(Home, labels: "X64,Linux , SELF-HOSTED"), Own(Home, JobStatus.Queued, "linux, x64, self-hosted"),
+        // Label order, spacing and case do not split a pool, whatever the machine's language does to a capital I. Another label does.
+        var pools = Build([Source(Home, [Own(Home), Own(Home, labels: "X64,LINUX , SELF-HOSTED"), Own(Home, JobStatus.Queued, "linux, x64, self-hosted"),
             Own(Home, labels: "self-hosted, linux, x64, gpu")])], hosted: new(0, 0));
         Check(Keys(pools) == $"me|gpu, {Linux}; me|{Linux}", $"Two label sets are two pools, in title order: {Keys(pools)}");
         var pool = One(pools, $"me|{Linux}");
@@ -129,7 +129,18 @@ internal static class PoolFixtures
         Check(With(2, (key, 2)).Text == "Full" && With(3, (key, 2)) is { Running: 3, Text: "Full" }, "A set limit can be reached");
         Check(With(1, (key, 0)) is { Limit: 0, Set: false } && With(1, (key, -2)) is { Limit: 0, Set: false, Text: "At least 1 running" }, "Zero or less sets no limit");
         Check(With(1, (key, 2), (key, 7)).Limit == 7 && With(1, (key, 2), (key, 0)) is { Limit: 0, Set: false }, "A later entry replaces an earlier one");
-        Check(With(1, ("me|LINUX, self-hosted, x64", 2), ($"Me|{Linux}", 2), ($"org|{Linux}", 2)).Limit == 0, "A limit belongs to one key");
+        Check(With(1, ($"Me|{Linux}", 2), ($"org|{Linux}", 2), ("me|linux, x64", 2)).Limit == 0, "A limit belongs to one owner and one label set");
+
+        // A key may spell its labels in any order and case, as a job may. It names the same pool and no second one.
+        var spelled = Build([Source(Home, [Own(Home)])], [("me|Self-Hosted,x64 , LINUX", 2)], [("me|X64, LINUX, self-hosted", 4)], hosted: new(0, 0));
+        Check(Show(spelled) == $"{key} [{Linux}] 1 of 2, 0 queued, seen 4, set, adjustable, held by Home: 1 of 2 running", $"A key with its labels in another order:\n{Show(spelled)}");
+        Check(With(1, (key, 2), ("me|x64, LINUX, self-hosted", 7)).Limit == 7 && With(1, ("me|x64, LINUX, self-hosted", 7), (key, 0)) is { Limit: 0, Set: false },
+            "The later of two spellings of one key counts");
+        // "macOS" and "Hosted" are GitHub's runners only when written so. In any other case they are labels.
+        var cased = Build([Source(Guest, [])], [("guest|macOS", 3), ("guest|MacOS", 4), ("guest|HOSTED", 6)], [("guest|MACOS", 9), ("guest|Hosted", 8)], hosted: new(0, 0));
+        Check(Show(cased) == "guest|macOS [macOS] 0 of 3, 0 queued, seen 0, set, adjustable, held by : 0 of 3 running\n" +
+            "guest|hosted [hosted] 0 of 6, 0 queued, seen 0, set, adjustable, held by : 0 of 6 running\n" +
+            "guest|macos [macos] 0 of 4, 0 queued, seen 9, set, adjustable, held by : 0 of 4 running", $"A hosted kind in another case is a label:\n{Show(cased)}");
 
         // A pool the user gave a limit stays listed while nothing uses it. A key that names no pool is passed over.
         var idle = Build([Source(Home, [])], [(key, 2), ("guest|macOS", 3), ("nothing", 4), ("|macOS", 4), ("me|", 4), ("guest|a|b", 1)], hosted: new(0, 0));
@@ -176,12 +187,43 @@ internal static class PoolFixtures
         Check(part.Where(p => p.Owner == Me).All(p => !p.Complete) && part.Where(p => p.Owner == Org).All(p => p.Complete), $"Only that owner is incomplete:\n{Show(part)}");
         Check(One(part, "me|macOS") is { Running: 1, Queued: 0, Text: "1 of 5 running" }, "Only what was read is counted");
 
-        // A reading older than the longest pause between two checks may have changed, as the glance's "probably" says.
+        // A job that ran when a repository was read minutes ago may have ended, and two readings taken minutes apart are not one moment.
+        // So a reading older than the longest pause between two checks says nothing about what runs. Leaving it out can only make a count too low.
         var old = Build([Source(Home, home), Source(Tools, tools, age: HistoryAnalysis.MaxGap + 1)]);
-        Check(old.All(p => !p.Complete) && One(old, "me|macOS").Running == 2, $"An old reading is counted but not complete:\n{Show(old)}");
-        Check(Build([Source(Home, home), Source(Tools, tools, age: HistoryAnalysis.MaxGap)]).All(p => p.Complete), "A reading at the longest pause is current");
-        Check(Build([Source(Home, home, age: -60)]).All(p => p.Complete), "The demo's readings are dated ahead");
-        Check(Pools.Build([Source(Home, home) with { Observed = 0 }], new(new(), []), [], [Me], int.MaxValue).All(p => !p.Complete), "A reading with no time is not current");
+        Check(Show(old) == "me|macOS [macOS] 1 of 5, 1 queued, seen 1, incomplete, held by Home: 1 of 5 running\n" +
+            "me|Hosted [Hosted] 1 of 20, 1 queued, seen 1, incomplete, held by Home: 1 of 20 running\n" +
+            $"me|{Linux} [{Linux}] 1 of 0, 0 queued, seen 1, adjustable, incomplete, held by Home: At least 1 running",
+            $"An old reading's running jobs are not counted, its queued jobs are, and the owner is incomplete:\n{Show(old)}");
+        var edge = Build([Source(Home, home), Source(Tools, tools, age: HistoryAnalysis.MaxGap)]);
+        Check(edge.All(p => p.Complete) && One(edge, "me|macOS").Running == 2 && One(edge, "me|gpu, self-hosted").Running == 1, $"A reading at the longest pause is current:\n{Show(edge)}");
+
+        // One runner of the user's own. A job ran on it 540 s ago in one repository, and another runs on it now in a second one.
+        string key = $"me|{Linux}";
+        GlanceSource[] apart = [Source(Home, [Own(Home)]), Source(Tools, [Own(Tools), Own(Tools, JobStatus.Queued)], age: 540)];
+        Check(One(Build(apart, [(key, 2)]), key) is { Running: 1, Queued: 1, Seen: 1, Complete: false, Text: "1 of 2 running", Holders: ["Home"] },
+            $"Two readings minutes apart do not fill a pool of two:\n{Show(Build(apart, [(key, 2)]))}");
+        Check(One(Build(apart), key) is { Running: 1, Seen: 1, Text: "At least 1 running" } && One(Build(apart, seen: [(key, 1)]), key).Seen == 1,
+            $"Nor are they the most seen at once:\n{Show(Build(apart))}");
+        Check(One(Build([Source(Tools, [Own(Tools), Own(Tools, JobStatus.Queued)], age: 540)], seen: [(key, 3)]), key) is { Running: 0, Queued: 1, Seen: 3, Complete: false, Text: "Most seen: 3" },
+            "A queue in an old reading keeps its pool listed");
+        Check(Build([Source(Tools, [Own(Tools)], age: 540)], hosted: new(0, 0)).Length == 0, "A pool that only ran in an old reading is left out");
+
+        Check(Build([Source(Home, home, age: -60)]).All(p => p.Complete && p.Running == 1), "The demo's readings are dated ahead");
+        foreach (int observed in new[] { 0, -1, int.MinValue })
+        {
+            var ended = Pools.Build([Source(Home, home) with { Observed = observed }], new(new(), []), [], [Me], int.MaxValue);
+            Check(ended.All(p => !p.Complete && p.Running == 0), Invariant($"A reading at {observed} is not current at the end of time:\n{Show(ended)}"));
+        }
+        Check(Pools.Current(Source(Home, []), Now) && Pools.Current(Source(Home, [], age: HistoryAnalysis.MaxGap), Now) && !Pools.Current(Source(Home, [], age: HistoryAnalysis.MaxGap + 1), Now) &&
+            !Pools.Current(Source(Home, [], fresh: false), Now), "Current is a reading that succeeded no longer ago than the longest pause");
+
+        // Finding nothing current is not finding nothing running. The hosted pools still read "0 of 5 running": Complete false is all that
+        // says the number is not known, so a caller must not show such a pool as free.
+        var blind = Build([Source(Home, home, fresh: false), Source(Tools, tools, age: 540)], seen: [("me|macOS", 4)]);
+        Check(Show(blind) == "me|macOS [macOS] 0 of 5, 1 queued, seen 4, incomplete, held by : 0 of 5 running\nme|Hosted [Hosted] 0 of 20, 1 queued, seen 0, incomplete, held by : 0 of 20 running",
+            $"No current reading:\n{Show(blind)}");
+        Check(Show(Build([])) == "me|macOS [macOS] 0 of 5, 0 queued, seen 0, incomplete, held by : 0 of 5 running\nme|Hosted [Hosted] 0 of 20, 0 queued, seen 0, incomplete, held by : 0 of 20 running",
+            $"No reading at all:\n{Show(Build([]))}");
 
         // An owner none of whose repositories was read.
         var unread = Build([Source(Home, home)], owners: [Me, Org]);
@@ -231,7 +273,9 @@ internal static class PoolFixtures
         Check(string.Join("; ", pools[1].Holders) == "Home (main); Home #7; Home; Home #9; Tools", $"Hosted runners are also held by Mac jobs: {string.Join("; ", pools[1].Holders)}");
         Check(pools[2].Holders is ["Home #9"], "A self-hosted pool has its own holders");
         Check(Build([Source(Home, [Task(Home, JobStatus.Queued, run: 1)], runs)])[0].Holders.Length == 0, "A queued job holds nothing");
-        Check(Build([Source(Replay.Google, [Task(Replay.Google)])], owners: [Replay.Owner])[0].Holders is ["Google APIs"], "A repository goes by its short name");
+        var maps = Build([Source(Replay.Google, [Task(Replay.Google, run: 1), Task(Replay.Google, run: 1), Task(Replay.Google, run: 2), Task(Replay.Google, run: 99)],
+            [Run(1, pull: 7), Run(2, "main")])], owners: [Replay.Owner]);
+        Check(string.Join("; ", maps[0].Holders) == "Google APIs #7; Google APIs; Google APIs (main)", $"A repository goes by its short name: {string.Join("; ", maps[0].Holders)}");
     }
 
     // The demo as the session reads it: the figures docs/end-state.md 1.12 says must not move.
@@ -245,7 +289,7 @@ internal static class PoolFixtures
             {
                 var jobs = rows.Where(j => j.Project == p).ToArray();
                 var runs = Replay.Runs(jobs, second).ToArray();
-                return new GlanceSource(p, runs, Change.Group(p, runs, jobs, Replay.Owner), jobs, true, second + 60);
+                return new GlanceSource(p, runs, Change.Group(p, runs, jobs, Replay.Owner), jobs, Replay.StaleSeconds(second) == 0, second + 60);
             }).ToArray(), new(new(), []), seen, [Replay.Owner], second);
         }
         string owner = Replay.Owner, start = Show(At(0));
@@ -258,5 +302,15 @@ internal static class PoolFixtures
         Check(busy[0] is { Running: 5, Text: "Full", Holders: ["OAHU #1093", "Peerless (main)", "SampleTools (main)"] } && busy[1] is { Running: 8, Queued: 6, Text: "8 of 20 running" } &&
             busy[2].Text == "Most seen: 2", $"The demo when the fifth Mac is taken:\n{Show(busy)}");
         Check(At(30)[1] is { Running: 8, Queued: 5 } && At(45).Single(p => p.Key == "TobiasBuchholz|macOS").Text == "At least 1 running", "The demo after a Mac job started");
+
+        // From 50 to 56 GitHub cannot be reached and nothing is current. The pools with a limit stay and count nothing, and only Complete
+        // says so. The view model must show their meters as not known (1.12 keeps the footer at "Full" there).
+        foreach (int second in new[] { 50, 56 })
+        {
+            string away = Show(At(second, ($"{owner}|macOS", 5), ($"{owner}|{labels}", 2)));
+            Check(away == $"{owner}|macOS [macOS] 0 of 5, 0 queued, seen 5, incomplete, held by : 0 of 5 running\n" +
+                $"{owner}|Hosted [Hosted] 0 of 20, 0 queued, seen 0, incomplete, held by : 0 of 20 running", Invariant($"The demo at {second}, with GitHub out of reach:\n{away}"));
+        }
+        Check(At(57)[0] is { Complete: true, Running: > 0 }, "The demo when GitHub is back");
     }
 }
