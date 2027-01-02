@@ -71,7 +71,7 @@ public static class Blindspots
 
     private static string Unwatched(int count) =>
         (count <= 0 ? "Repositories that are not watched are" : count == 1 ? "1 repository is not watched. It is"
-            : $"{count} repositories are not watched. They are")
+            : $"{Words.Count(count, "repository")} are not watched. They are")
         + $" checked about every ten minutes, so {(count == 1 ? "its" : "their")} jobs can show late.";
 
     /// One sentence on how alerts reach this device, or "" when nothing limits them: a desktop with notifications on.

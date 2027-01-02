@@ -1,6 +1,8 @@
+using System.Globalization;
 using QueueCanary.Core;
 
 /// The request budget of docs/end-state.md, section 2.3.12: how often checks can run inside GitHub's hourly allowance.
+/// Each case runs under three cultures, as the cases of WordsFixtures do, because the text is shown as it is.
 [ReplayFixture]
 internal static class BudgetFixtures
 {
@@ -13,6 +15,21 @@ internal static class BudgetFixtures
     private static BudgetPlan Plan(int watched, int owners = 1) => RequestBudget.For(watched, owners, -1, 0, 1000);
 
     public static void Run()
+    {
+        var before = CultureInfo.CurrentCulture;
+        try
+        {
+            foreach (string culture in new[] { "", "tr-TR", "ar-SA" })
+            {
+                CultureInfo.CurrentCulture = new CultureInfo(culture);
+                Cases();
+            }
+        }
+        finally { CultureInfo.CurrentCulture = before; }
+        Console.WriteLine("PASS request budget");
+    }
+
+    private static void Cases()
     {
         Check(RequestBudget.Hourly == 5000 && RequestBudget.PerCheck == 4 && RequestBudget.Background == 300, "The three budget constants");
 
@@ -76,7 +93,6 @@ internal static class BudgetFixtures
             }
         }
         Check(Plan(int.MaxValue, int.MaxValue) is { PerHour: int.MaxValue, Fits: false, Interval: 300 }, "Absurd counts do not overflow");
-        Console.WriteLine("PASS request budget");
     }
 
     private static int Faster(int interval) => interval switch { 300 => 120, 120 => 60, _ => 30 };

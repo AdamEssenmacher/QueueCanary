@@ -1,4 +1,5 @@
 using System.Globalization;
+using static System.FormattableString;
 
 namespace QueueCanary.Core;
 
@@ -34,7 +35,7 @@ public static class RequestBudget
         if (low) interval = slowest;
 
         int perHour = (int)Math.Min(Cost(interval) + background, int.MaxValue);
-        string text = $"Watching {watched} {(watched == 1 ? "repository" : "repositories")} uses about {Number(perHour)} of GitHub's "
+        string text = $"Watching {Words.Count(watched, "repository")} uses about {Number(perHour)} of GitHub's "
             + $"{Number(Hourly)} requests an hour. Checks run every {Every(interval)}.";
         if (!fits) text += " That is too many to check every five minutes; watch fewer.";
         else if (low) text += " Little of this hour's allowance is left, so checks are slower until it resets.";
@@ -43,5 +44,5 @@ public static class RequestBudget
 
     private static string Number(int value) => value.ToString("N0", CultureInfo.InvariantCulture);
 
-    private static string Every(int seconds) => seconds < 60 ? $"{seconds} seconds" : seconds == 60 ? "minute" : $"{seconds / 60} minutes";
+    private static string Every(int seconds) => seconds < 60 ? Invariant($"{seconds} seconds") : seconds == 60 ? "minute" : Invariant($"{seconds / 60} minutes");
 }

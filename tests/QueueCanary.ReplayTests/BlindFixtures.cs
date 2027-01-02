@@ -1,6 +1,8 @@
+using System.Globalization;
 using QueueCanary.Core;
 
 /// What QueueCanary cannot see and the report to copy, docs/end-state.md section 2.3.13.
+/// Each case runs under three cultures, as the cases of WordsFixtures do, because these texts are shown as they are.
 [ReplayFixture]
 internal static class BlindFixtures
 {
@@ -24,11 +26,33 @@ internal static class BlindFixtures
 
     public static void Run()
     {
-        Spots();
-        Notes();
-        Health();
-        Report();
+        var before = CultureInfo.CurrentCulture;
+        try
+        {
+            foreach (string culture in new[] { "", "tr-TR", "ar-SA" })
+            {
+                CultureInfo.CurrentCulture = new CultureInfo(culture);
+                Spots();
+                Notes();
+                Health();
+                Report();
+                Numbers();
+            }
+        }
+        finally { CultureInfo.CurrentCulture = before; }
         Console.WriteLine("PASS blindspots and diagnostics");
+    }
+
+    /// No counter is negative. One is used here because a minus sign is where a machine's language shows in a number.
+    private static void Numbers()
+    {
+        string name = CultureInfo.CurrentCulture.Name;
+        var facts = new SessionFacts(0, -1, -2, -3, -4, -5, -6, 0, 0);
+        string health = string.Join(" | ", DiagnosticRules.Health(facts, "", 0).Select(f => f.Detail));
+        Check(health == "None yet | -1 · -2 failed | -3 | -6 | -4 | -5 | Saved on this device", $"A counter is written the same under every culture ({name}): {health}");
+        string[] report = DiagnosticRules.Report(new("", "", "", facts, "", -7, -8, [], [], false), 0).Split('\n');
+        Check(report.Contains("Watched repositories: -7") && report.Contains("Owners: -8") && report.Contains("GitHub requests: -1 · -2 failed"),
+            $"The report's counts are written the same under every culture ({name})");
     }
 
     private static void Spots()

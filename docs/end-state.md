@@ -1003,6 +1003,8 @@ A watched repository costs about `PerCheck` requests per check. The interval is 
 
 Tests, `BudgetFixtures`, `PASS request budget`: 1, 4, 10, 25, 60 repositories; low remaining allowance; text.
 
+As built: `Background` is counted once per owner, so checks get 60% of `5000 - 300 × owners`, and `PerHour` includes those background reads. `remaining` below zero means the allowance is not known. When it is known, under 1,000 and `reset` is still ahead, the interval is 300 s and `Text` gains "Little of this hour's allowance is left, so checks are slower until it resets." One repository reads "Watching 1 repository".
+
 #### 2.3.13 `Blindspots` and `DiagnosticRules` (Core, `budget-and-blindspots`)
 
 ```csharp
@@ -1028,6 +1030,14 @@ public static class DiagnosticRules
 `Health` is the six facts of today plus "History": "Saved on this device" or, when `store` is not empty, "Can't be saved: {store}. Alerts may repeat after a restart." `Report` is plain text: version, platform, runtime, the health facts, counts, the last 20 entries of `Recent`, with every string in `Names` replaced by `repo-1`, `owner-1`, … when `HideNames`. It never contains a token; the fixture proves it by planting one.
 
 Tests, `BlindFixtures`, `PASS blindspots and diagnostics`: thirteen keys; `Now` for phone, browser, CLI and token inputs; each `AlertNote`; the store fact both ways; names hidden and shown; planted token absent; report under 8,000 characters.
+
+As built:
+
+- `BlindInput`: `Cli`, `Background`, `Browser` and `Tray` are the `PlatformTraits` of the same name. `Token` is "signed in with a token". `Private` is "a repository is known to be out of reach". `Notices` is false only when the system reports the notification permission as denied; not asked yet, granted and a platform without notifications all pass true.
+- `All` returns the marked entries first, so a caller does not sort again. `polling`, `limits`, `logs`, `approvals`, `concurrency` and `devices` are never marked. `incident` is marked when the status page is not read. `notices` is marked only when denied. `Demo` turns off `closed`, `incident` and `private`.
+- `Health` titles the second fact "GitHub requests", because a token sign-in makes none through the CLI.
+- `Report` takes `Names` as "owner/name" or a bare owner and replaces them as whole words, ignoring case, in `Recent` and `Store` only. It removes GitHub's token forms, a prefixed one also when a line break wraps it, and any 40 hexadecimal characters in a row, so a commit hash goes too. It cannot hide a user name inside a file path in `Store`; the caller must not pass one.
+- Every number is written with the invariant culture, and both fixtures run under three cultures.
 
 ### 2.4 New GitHub pieces
 

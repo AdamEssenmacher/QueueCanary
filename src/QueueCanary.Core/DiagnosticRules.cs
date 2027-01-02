@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using static System.FormattableString;
 
 namespace QueueCanary.Core;
 
@@ -14,6 +15,7 @@ public sealed record DiagnosticInput(string Version, string Platform, string Run
     int Owners, string[] Names, string[] Recent, bool HideNames);
 
 /// The words of the diagnostics screen and the report a user can copy into an issue.
+/// Every number is written with the invariant culture, as Words writes its own, so no text depends on the machine's language.
 public static class DiagnosticRules
 {
     // Each part is cut to a length, so the report stays small enough to paste whatever a caller hands in.
@@ -32,12 +34,12 @@ public static class DiagnosticRules
     public static (string Title, string Detail)[] Health(SessionFacts facts, string store, int now) =>
     [
         ("Last complete watchlist check", facts.LastSuccess <= 0 ? "None yet"
-            : now - facts.LastSuccess < 60 ? "Just now" : $"{Glance.Duration(now - facts.LastSuccess)} ago"),
-        ("GitHub requests", $"{facts.Requests} · {facts.Failures} failed"),
-        ("Watchlist refreshes", $"{facts.Refreshes}"),
-        ("Incomplete checks or gaps", $"{facts.Gaps}"),
-        ("Queued → finished between checks", $"{facts.SkippedStarts}"),
-        ("Queued → no longer visible", $"{facts.Disappeared}"),
+            : (long)now - facts.LastSuccess < 60 ? "Just now" : $"{Words.Elapsed(facts.LastSuccess, now)} ago"),
+        ("GitHub requests", Invariant($"{facts.Requests} · {facts.Failures} failed")),
+        ("Watchlist refreshes", Invariant($"{facts.Refreshes}")),
+        ("Incomplete checks or gaps", Invariant($"{facts.Gaps}")),
+        ("Queued → finished between checks", Invariant($"{facts.SkippedStarts}")),
+        ("Queued → no longer visible", Invariant($"{facts.Disappeared}")),
         // A reason that ends its own sentence, or was cut short, gets no second full stop.
         ("History", Line(store) is not { Length: > 0 } reason ? "Saved on this device"
             : $"Can't be saved: {(reason[^1] is '?' or '!' or '…' ? reason : reason.TrimEnd('.') + ".")} Alerts may repeat after a restart."),
@@ -82,14 +84,14 @@ public static class DiagnosticRules
             $"Platform: {Or(Safe(input.Platform, FieldLength))}",
             $"Runtime: {Or(Safe(input.Runtime, FieldLength))}",
         };
-        if (facts.Started > 0) lines.Add($"Running for: {Glance.Duration(Math.Max(now - facts.Started, 0))}");
+        if (facts.Started > 0) lines.Add($"Running for: {Words.Elapsed(facts.Started, now)}");
         lines.Add("");
         lines.AddRange(Health(facts, Safe(input.Store, EntryLength, true), now).Select(fact => $"{fact.Title}: {fact.Detail}"));
         if (facts.RateLimitedUntil > now)
-            lines.Add($"GitHub asked QueueCanary to slow down: for another {Glance.Duration(facts.RateLimitedUntil - now)}");
+            lines.Add($"GitHub asked QueueCanary to slow down: for another {Words.Elapsed(now, facts.RateLimitedUntil)}");
         lines.Add("");
-        lines.Add($"Watched repositories: {input.Watched}");
-        lines.Add($"Owners: {input.Owners}");
+        lines.Add(Invariant($"Watched repositories: {input.Watched}"));
+        lines.Add(Invariant($"Owners: {input.Owners}"));
         lines.Add(input.HideNames ? "Names: replaced" : "Names: shown");
         lines.Add("");
         var recent = input.Recent.TakeLast(Entries).Select(entry => Safe(entry, EntryLength, true)).Where(entry => entry.Length > 0).ToArray();
@@ -106,7 +108,7 @@ public static class DiagnosticRules
         var owners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var pairs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         string Number(Dictionary<string, string> known, string name, string word) =>
-            known.TryGetValue(name, out var placeholder) ? placeholder : known[name] = $"{word}-{known.Count + 1}";
+            known.TryGetValue(name, out var placeholder) ? placeholder : known[name] = Invariant($"{word}-{known.Count + 1}");
         foreach (string name in names.Select(n => n.Trim()).Where(n => n.Length > 0))
         {
             int slash = name.IndexOf('/');
