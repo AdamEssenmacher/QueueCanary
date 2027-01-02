@@ -131,7 +131,7 @@ Macs  # # # # #  Full                7 of 20 total
 - A change is under Waiting when none of its jobs is running, or when a job has been queued for longer than usual. Otherwise it is under Running.
 - Rows count the jobs that are done and never give a total. GitHub creates some jobs only after others finish, so a total would grow. The count is left out when some jobs weren't loaded.
 - The folded line holds the user's changes that passed or were cancelled today, and other people's changes. Someone else's change gets its own row only while it holds a runner the user is waiting for.
-- A job held for approval says "Needs approval". A job held behind another run says "Waiting for an earlier run". Both appear under Waiting without a runner explanation or time estimate. A run that has been queued for ten minutes without getting any jobs says "No jobs were created after 11m" and suggests cancelling it and starting it again.
+- A job held for approval says "Needs approval". A job held behind another run says "Waiting for an earlier run". Both appear under Waiting without a runner explanation or time estimate. A run in a watched repository that has been queued for ten minutes without getting any jobs says "No jobs were created after 11m" and suggests cancelling it and starting it again.
 - The app doesn't guess when a runner will free up. A week of real readings showed that guess was within two minutes less than half the time.
 - A failed job appears on its row immediately, even while the rest of the change is running.
 - Time estimates come from at least five past runs of the same workflow for the same event. Re-runs, runs that are already late and workflows with too little history show none.

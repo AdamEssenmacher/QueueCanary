@@ -44,13 +44,17 @@ public static class Causes
     private const int SoonSeconds = 120;
     internal const string Unchecked = "This repository couldn't be checked, so this may have changed.";
     private const string Problem = "GitHub reports a problem with Actions.";
+    // Rows 7 to 10 and what is left, in the table's order. Unknown becomes row 11 or 12.
+    private static readonly CauseKind[] Rows = [CauseKind.Starting, CauseKind.MacLimit, CauseKind.HostedLimit, CauseKind.PoolBusy, CauseKind.Unknown];
 
-    public static Cause Of(CauseInput input, int now) => Of(input, now, null);
+    public static Cause Of(CauseInput input, int now) => Of(input, now, null, null);
 
-    /// Holders collects the changes whose running jobs a reason names.
-    internal static Cause Of(CauseInput input, int now, HashSet<string>? holders)
+    /// Holders collects the changes whose running jobs a reason names. Owners says which change lists a run: the
+    /// glance has that for all its rows, and without it the list is made here, once, when a reason names someone.
+    internal static Cause Of(CauseInput input, int now, HashSet<string>? holders, Dictionary<(Repository, long), Change>? owners)
     {
         var change = input.Change;
+        var who = new Blame(input, holders, owners);
         var deciding = input.Runs.Select(r => (r.Id, r.Attempt)).ToHashSet();
         var jobs = input.Jobs.Where(j => Same(j.Project, change.Project) && deciding.Contains((j.RunId, j.Attempt))).DistinctBy(j => j.Id).ToArray();
         var open = jobs.Where(j => j.Status != JobStatus.Completed).ToArray();
@@ -79,15 +83,19 @@ public static class Causes
             return new(approval != CauseKind.Nothing ? approval : pending ? CauseKind.Concurrency : CauseKind.Unknown, Unchecked, "", false, false);
 
         // Row 6. A re-run keeps the time its first attempt was created, so nothing says how long it has had no jobs.
+        // An unwatched repository's finished jobs are not kept, so there a run with no jobs may have had some.
         var unplaced = bare.Where(r => r.Status is "queued" or "requested").ToArray();
-        var stuck = unplaced.Where(r => r.Attempt == 1 && r.Created != 0 && (long)now - r.Created >= StuckAfter && !jobs.Any(j => j.RunId == r.Id))
-            .OrderBy(r => r.Created).ToArray();
+        var stuck = unplaced.Where(r => source.Project.Watched && r.Attempt == 1 && r.Created != 0 && (long)now - r.Created >= StuckAfter &&
+            !jobs.Any(j => j.RunId == r.Id)).OrderBy(r => r.Created).ToArray();
 
         // Rows 7 to 12, for each kind of runner. The first group holds the oldest job, and its kind is the change's.
-        var runners = queued.GroupBy(RunnerWait.KindOf).Select(g => Explain(input, g.ToArray(), now, holders)).ToArray();
+        // Jobs of one run are often queued in the same second: of the kinds that have waited equally long, the first
+        // row of the table gives the kind, in whatever order the jobs are listed.
+        var runners = queued.GroupBy(RunnerWait.KindOf).Select(g => (At: Queued(g.First()), Why: Explain(input, g.ToArray(), now, who)))
+            .Select(r => (r.At, r.Why.Kind, r.Why.Line)).ToArray();
+        var oldest = runners.Where(r => r.At == runners[0].At).Select(r => r.Kind).DefaultIfEmpty(CauseKind.Unknown).MinBy(k => Array.IndexOf(Rows, k));
         var kind = approval != CauseKind.Nothing ? approval : pending ? CauseKind.Concurrency : stuck.Length > 0 ? CauseKind.Stuck
-            : runners.Length == 0 ? CauseKind.Unknown : runners[0].Kind != CauseKind.Unknown ? runners[0].Kind
-            : input.Incident.Active ? CauseKind.Incident : CauseKind.Unknown;
+            : oldest != CauseKind.Unknown ? oldest : input.Incident.Active && runners.Length > 0 ? CauseKind.Incident : CauseKind.Unknown;
 
         // An incident stands in, once, for every runner line that could not say what is in the way.
         var lines = new List<string>();
@@ -125,7 +133,7 @@ public static class Causes
     private static string Key(Repository project, long run) => Invariant($"{project.Owner}/{project.Id}/{run}");
 
     /// What keeps these jobs from starting. They all need the same kind of runner.
-    private static (CauseKind Kind, string Line) Explain(CauseInput input, Job[] queued, int now, HashSet<string>? holders)
+    private static (CauseKind Kind, string Line) Explain(CauseInput input, Job[] queued, int now, Blame who)
     {
         var (change, job) = (input.Change, queued[0]);
         bool mac = job.Runner == Runner.Mac;
@@ -142,15 +150,21 @@ public static class Causes
             string kind = RunnerWait.KindOf(job);
             var alike = busy.Where(x => RunnerWait.KindOf(x.Job) == kind).ToArray();
             // Only a limit the user set makes a pool full. The most ever seen is not a size: a pool may grow.
-            if (input.Pools.FirstOrDefault(p => p.Owner == owner && p.Kind == kind) is { Set: true, Limit: > 0 } pool && pool.Running >= pool.Limit)
+            var pool = input.Pools.FirstOrDefault(p => p.Owner == owner && p.Kind == kind) is { Set: true, Limit: > 0 } set ? set : null;
+            if (pool != null && pool.Running >= pool.Limit)
             {
                 // The pool counted the readings that are current, so the same ones name who holds it.
-                var groups = Group(input, alike.Where(x => Pools.Current(x.Source, now)).Select(x => x.Job).ToArray(), holders);
-                string who = groups.Length > 0 ? Share(change, groups) : string.Join(", ", pool.Holders);
-                return (CauseKind.PoolBusy, Invariant($"{need} All {pool.Limit} {pool.Title} runners are busy{(who.Length > 0 ? ": " : "")}{who}."));
+                var groups = who.Group(alike.Where(x => Pools.Current(x.Source, now)).Select(x => x.Job).ToArray());
+                string share = groups.Length > 0 ? Share(change, groups) : string.Join(", ", pool.Holders);
+                return (CauseKind.PoolBusy, Invariant($"{need} All {pool.Limit} {pool.Title} runners are busy{(share.Length > 0 ? ": " : "")}{share}."));
             }
-            return (CauseKind.Unknown, alike.Length == 0 ? $"{need} QueueCanary can't tell whether one is online."
-                : $"{need} {Using(change, Group(input, alike.Select(x => x.Job).ToArray(), holders), alike.Length)}. QueueCanary can't tell how many there are.");
+            if (alike.Length == 0) return (CauseKind.Unknown, $"{need} QueueCanary can't tell whether one is online.");
+            // With a set limit the number of runners is known, so what is said is how many of them are busy. A free
+            // one may be offline, so it is never said to start soon.
+            if (pool != null)
+                return (CauseKind.Unknown, pool.Complete ? $"{need} One looks free, so QueueCanary can't tell what's in the way."
+                    : Invariant($"{need} At least {pool.Running} of {pool.Limit} are busy. QueueCanary can't tell about the rest until every repository is checked."));
+            return (CauseKind.Unknown, $"{need} {Using(change, who.Group(alike.Select(x => x.Job).ToArray()), alike.Length)}. QueueCanary can't tell how many there are.");
         }
 
         var hosted = input.Hosted.FirstOrDefault(p => p.Owner == owner) ?? new(owner, 0, 0, false);
@@ -162,7 +176,7 @@ public static class Causes
             var (held, limit) = macsFull ? (macs, hosted.Macs) : (all, hosted.Hosted);
             // Background readings are minutes old, so some of those jobs may have ended.
             string probably = held.Count(x => Pools.Current(x.Source, now)) >= limit ? "" : "probably ";
-            var groups = Group(input, held.Select(x => x.Job).ToArray(), holders);
+            var groups = who.Group(held.Select(x => x.Job).ToArray());
             string what = macsFull ? Invariant($"{limit}") : Invariant($"{limit} hosted runners");
             return (macsFull ? CauseKind.MacLimit : CauseKind.HostedLimit, groups.Length == 1
                 ? $"{need} {(groups[0].Change == change.Id ? "Its own jobs are" : groups[0].Name + " is")} {probably}using all {what}."
@@ -176,16 +190,30 @@ public static class Causes
             : (CauseKind.Unknown, $"{need} One looks free, so QueueCanary can't tell what's in the way.");
     }
 
-    // The changes that run these jobs, the one with the most first. A job that no change lists goes by its repository.
-    private static (string Change, string Name, int Count)[] Group(CauseInput input, Job[] jobs, HashSet<string>? holders) => jobs
-        .GroupBy(j => input.Sources.SelectMany(s => s.Changes).FirstOrDefault(c => c.Project == j.Project && c.Runs.Contains(j.RunId)))
-        .Select(g =>
+    /// Names who runs jobs, from one list of which change has which run. Without the list every job costs a pass over all changes.
+    private sealed class Blame(CauseInput input, HashSet<string>? holders, Dictionary<(Repository, long), Change>? given)
+    {
+        private Dictionary<(Repository, long), Change>? owners = given;
+
+        // The changes that run these jobs, the one with the most first. A job that no change lists goes by its repository.
+        public (string Change, string Name, int Count)[] Group(Job[] jobs)
         {
-            if (g.Key != null) holders?.Add(g.Key.Id);
-            return (g.Key?.Id ?? "", g.Key == null ? g.First().Project.ShortName
-                : g.Key.Name.StartsWith('#') ? $"{g.Key.Project.ShortName} {g.Key.Name}" : $"{g.Key.Project.ShortName} ({g.Key.Name})", g.Count());
-        })
-        .OrderByDescending(g => g.Item3).ThenBy(g => g.Item2, StringComparer.Ordinal).ToArray();
+            if (owners == null)
+            {
+                owners = [];
+                foreach (var listed in input.Sources.SelectMany(s => s.Changes))
+                foreach (long run in listed.Runs) owners.TryAdd((listed.Project, run), listed);
+            }
+            return jobs.GroupBy(j => owners.GetValueOrDefault((j.Project, j.RunId)))
+                .Select(g =>
+                {
+                    if (g.Key != null) holders?.Add(g.Key.Id);
+                    return (g.Key?.Id ?? "", g.Key == null ? g.First().Project.ShortName
+                        : g.Key.Name.StartsWith('#') ? $"{g.Key.Project.ShortName} {g.Key.Name}" : $"{g.Key.Project.ShortName} ({g.Key.Name})", g.Count());
+                })
+                .OrderByDescending(g => g.Item3).ThenBy(g => g.Item2, StringComparer.Ordinal).ToArray();
+        }
+    }
 
     private static string Share(Change change, (string Change, string Name, int Count)[] groups)
     {

@@ -171,7 +171,7 @@ public sealed record Glance(Bird Bird, GlanceRow[] Rows, string Folded)
             // While GitHub can't be reached nothing is explained, and nobody else's change is shown as holding a runner.
             bool offline = input.Offline.Length > 0;
             var cause = Causes.Of(new(change, jobs, change.Deciding, input.Sources, input.Pools, input.Runners, input.Past, input.Incident,
-                input.Approvals, input.CanPush(change.Project)) { Offset = input.Offset }, now, offline ? null : holders);
+                input.Approvals, input.CanPush(change.Project)) { Offset = input.Offset }, now, offline ? null : holders, owners);
             // Only a wait for a runner counts, in a repository that is checked often enough to say the job is still queued.
             if (late.Length > 0 && cause.Counts) wait = now - Queued(late[0]);
             bool running = open.Any(j => j.Status == JobStatus.Running) ||

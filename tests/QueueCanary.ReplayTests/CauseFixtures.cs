@@ -13,7 +13,6 @@ internal static class CauseFixtures
         Unchecked = "This repository couldn't be checked, so this may have changed.", MacsFull = "1 job needs a Mac. Busy #1093 is using all 5.",
         LooksFree = "1 job needs a Mac. One looks free, so QueueCanary can't tell what's in the way.";
     private static readonly Repository Home = new("home", Me, "Home"), Busy = new("busy", Me, "Busy");
-    private static readonly Workflow Theirs = Run(50, actor: "someone", pull: 1093);
     private static long next;
 
     private static void Check(bool condition, string description)
@@ -35,24 +34,28 @@ internal static class CauseFixtures
     private static Job Own(long run, JobStatus status, int seconds = 60, Repository? project = null) =>
         Task(run, status, seconds, Runner.SelfHosted, status == JobStatus.Queued ? "self-hosted, linux" : "Linux, self-hosted", project);
 
-    /// Running jobs of someone else's pull request in another repository of the same owner.
-    private static Job[] Use(int count, Runner runner = Runner.Mac, string labels = "macos-15") =>
-        Enumerable.Range(0, count).Select(_ => Task(50, JobStatus.Running, 60, runner, labels, Busy)).ToArray();
+    /// Running jobs of someone else's pull request in another repository of the same owner. Run 50 is #1093, run 51 #1094.
+    private static Job[] Use(int count, Runner runner = Runner.Mac, string labels = "macos-15", long run = 50) =>
+        Enumerable.Range(0, count).Select(_ => Task(run, JobStatus.Running, 60, runner, labels, Busy)).ToArray();
 
     private static GlanceSource[] Sources(Workflow[] runs, Job[] jobs, Job[]? busy = null, bool fresh = true, bool watched = true, int age = 5)
     {
         var home = Home with { Watched = watched };
+        // Each of their runs is on a branch of its own, so each is a pull request of its own.
+        Workflow[] theirs = [.. (busy ?? []).Select(j => j.RunId).Append(50).Distinct().Order()
+            .Select(id => Run(id, actor: "someone", pull: (int)id + 1043) with { Branch = id == 50 ? "topic" : Invariant($"topic{id}") })];
         return [new(home, runs, Change.Group(home, runs, jobs, Me), jobs, fresh, Now - 5),
-            new(Busy, [Theirs], Change.Group(Busy, [Theirs], busy ?? [], Me), busy ?? [], true, Now - age)];
+            new(Busy, theirs, Change.Group(Busy, theirs, busy ?? [], Me), busy ?? [], true, Now - age)];
     }
 
-    /// The cause of the one change in Home. Set and seen are pool limits and remembered sizes, by pool key.
+    /// The cause of the one change in Home. Set and seen are pool limits and remembered sizes, by pool key. Pools stands in for what Pools.Build gives.
     private static Cause Why(Workflow[] runs, Job[] jobs, Job[]? busy = null, RunnerPool? limits = null, (string, int)[]? set = null, (string, int)[]? seen = null,
-        Incident? incident = null, Approval[]? approvals = null, bool push = false, bool fresh = true, bool watched = true, int age = 5, int now = Now, int offset = 0)
+        Incident? incident = null, Approval[]? approvals = null, bool push = false, bool fresh = true, bool watched = true, int age = 5, int now = Now, int offset = 0,
+        Pool[]? pools = null)
     {
         var sources = Sources(runs, jobs, busy, fresh, watched, age);
         var change = sources[0].Changes.Single();
-        var pools = Pools.Build(sources, new(new(5, 20), set ?? []), seen ?? [], [Me], now);
+        pools ??= Pools.Build(sources, new(new(5, 20), set ?? []), seen ?? [], [Me], now);
         return Causes.Of(new(change, jobs, change.Deciding, sources, [limits ?? new(Me, 5, 20, true)], pools, PastWork.None,
             incident ?? new(false, "", "", 0), approvals ?? [], push) { Offset = offset }, now);
     }
@@ -74,10 +77,12 @@ internal static class CauseFixtures
                 Stuck();
                 SelfHosted();
                 Counting();
+                Wording();
                 InTheGlance();
             }
         }
         finally { CultureInfo.CurrentCulture = before; }
+        Large();
         Console.WriteLine("PASS causes");
     }
 
@@ -164,6 +169,18 @@ internal static class CauseFixtures
             counts: true, advisable: true);
         Expect(Why([Run(1)], [waiting, Own(1, JobStatus.Queued), Task(1, JobStatus.Queued, 30)], Use(5), incident: problem), CauseKind.Incident,
             $"GitHub reports a problem with Actions.\n{MacsFull}", "Waits may be longer than usual.");
+
+        // Jobs of one run are queued in the same second. The first row of the table then gives the kind, whichever job is listed first,
+        // and the lines keep the order of the list.
+        Job own = Own(1, JobStatus.Queued, 700), young = Task(1, JobStatus.Queued), soon = Task(1, JobStatus.Queued, 60, Runner.Linux, "ubuntu-latest");
+        const string offline = "1 job needs a self-hosted runner. QueueCanary can't tell whether one is online.", starts = "1 job needs a hosted runner. One looks free, so it should start soon.";
+        Expect(Why([Run(1)], [late, own], Use(5), incident: problem), CauseKind.MacLimit, $"{MacsFull}\n{offline}", counts: true, advisable: true);
+        Expect(Why([Run(1)], [own, late], Use(5), incident: problem), CauseKind.MacLimit, $"{offline}\n{MacsFull}", counts: true, advisable: true);
+        Expect(Why([Run(1)], [young, soon], Use(5)), CauseKind.Starting, $"{MacsFull}\n{starts}");
+        Expect(Why([Run(1)], [soon, young], Use(5)), CauseKind.Starting, $"{starts}\n{MacsFull}");
+        // A job that has waited longer is not a tie: its kind stands, whatever row it is.
+        Expect(Why([Run(1)], [own, Task(1, JobStatus.Queued, 699)], Use(5), incident: problem), CauseKind.Incident, $"GitHub reports a problem with Actions.\n{MacsFull}",
+            "Waits may be longer than usual.");
     }
 
     private static void Approvals()
@@ -207,6 +224,10 @@ internal static class CauseFixtures
         // A run with a job has jobs, whatever the job is doing.
         Expect(Why([Run(1, "queued", started: 900)], [Task(1, JobStatus.Requested)]), CauseKind.Unknown, NotInLine);
         Expect(Why([Run(1, "queued", started: 900)], [Task(1, JobStatus.Completed)]), CauseKind.Unknown, NotInLine);
+        // An unwatched repository's finished jobs are not kept, so a run there that has no jobs may have had some: it is never told to be cancelled.
+        Expect(Why([Run(1, "queued", started: 900)], [], watched: false), CauseKind.Unknown, NotInLine);
+        Expect(Why([Run(1), Run(2, "requested", started: 90000, name: "Deploy")], [Task(1, JobStatus.Queued, 700)], Use(5), watched: false), CauseKind.MacLimit,
+            $"{MacsFull}\n{NotInLine}", advisable: true);
         // The oldest stuck run gives the time, and a run that is not stuck yet keeps its own line.
         Expect(Why([Run(1, "queued", started: 700), Run(2, "queued", started: 1300, name: "Deploy"), Run(3, "requested", started: 30, name: "Lint")], []),
             CauseKind.Stuck, $"No jobs were created after 21m.\n{NotInLine}", Restart);
@@ -217,7 +238,8 @@ internal static class CauseFixtures
     private static void SelfHosted()
     {
         Job[] one = [Own(1, JobStatus.Queued)];
-        string key = $"me|{Linux}", using2 = "1 job needs a self-hosted runner. Busy #1093 is using 2. QueueCanary can't tell how many there are.";
+        string key = $"me|{Linux}", using2 = "1 job needs a self-hosted runner. Busy #1093 is using 2. QueueCanary can't tell how many there are.",
+            offline = "1 job needs a self-hosted runner. QueueCanary can't tell whether one is online.";
         Job[] Two() => Use(2, Runner.SelfHosted, "Linux, self-hosted");
 
         // A limit the user set, in any spelling of the labels: at it, over it, and under it.
@@ -225,20 +247,33 @@ internal static class CauseFixtures
             $"1 job needs a self-hosted runner. All 2 {Linux} runners are busy: 2 in Busy #1093.", counts: true, advisable: true);
         Expect(Why([Run(1)], [.. one, Own(1, JobStatus.Running)], Two(), set: [(key, 2)]), CauseKind.PoolBusy,
             $"1 job needs a self-hosted runner. All 2 {Linux} runners are busy: 2 in Busy #1093 and 1 in this change.", counts: true, advisable: true);
-        Expect(Why([Run(1)], one, Two(), set: [(key, 3)]), CauseKind.Unknown, using2, counts: true);
+        // Under it, the number of runners is known, so "can't tell how many there are" would be false. A free runner of the user's own may be
+        // offline, so a job queued a minute ago is not said to start soon.
+        Expect(Why([Run(1)], one, Two(), set: [(key, 3)]), CauseKind.Unknown, "1 job needs a self-hosted runner. One looks free, so QueueCanary can't tell what's in the way.", counts: true);
+        Expect(Why([Run(1)], [.. one, Own(1, JobStatus.Running), Own(1, JobStatus.Running)], Two(), set: [(key, 3)], age: 600), CauseKind.Unknown,
+            "1 job needs a self-hosted runner. At least 2 of 3 are busy. QueueCanary can't tell about the rest until every repository is checked.", counts: true);
+        Expect(Why([Run(1)], one, set: [(key, 2)]), CauseKind.Unknown, offline, counts: true);
         // Only the most ever seen: a pool may grow, so it is never called full.
         Expect(Why([Run(1)], one, Two(), seen: [(key, 2)]), CauseKind.Unknown, using2, counts: true);
         // Neither a limit nor a size.
         Expect(Why([Run(1)], one, Two()), CauseKind.Unknown, using2, counts: true);
-        Expect(Why([Run(1)], one), CauseKind.Unknown, "1 job needs a self-hosted runner. QueueCanary can't tell whether one is online.", counts: true);
-        // A limit on other labels, and a reading too old to say what runs now, fill nothing.
+        Expect(Why([Run(1)], one), CauseKind.Unknown, offline, counts: true);
+        // A limit on other labels fills nothing, and neither does a reading too old to say what runs now.
         Expect(Why([Run(1)], one, Two(), set: [("me|gpu, self-hosted", 1)]), CauseKind.Unknown, using2, counts: true);
-        Expect(Why([Run(1)], one, Two(), set: [(key, 2)], age: 600), CauseKind.Unknown, using2, counts: true);
+        Expect(Why([Run(1)], one, Two(), set: [(key, 2)], age: 600), CauseKind.Unknown,
+            "1 job needs a self-hosted runner. At least 0 of 2 are busy. QueueCanary can't tell about the rest until every repository is checked.", counts: true);
+        // Only the pool of the job's own owner is read, and only a limit the user set. Pools.Build gives no other full pool, so these two are made by hand.
+        Pool full = new(key, Me, Linux, Linux, 2, 1, 2, true, 2, true, true, ["Busy #1093"], "Full");
+        Expect(Why([Run(1)], one, Two(), pools: [full]), CauseKind.PoolBusy, $"1 job needs a self-hosted runner. All 2 {Linux} runners are busy: 2 in Busy #1093.", counts: true, advisable: true);
+        Expect(Why([Run(1)], one, Two(), pools: [full with { Key = $"other|{Linux}", Owner = "other" }]), CauseKind.Unknown, using2, counts: true);
+        Expect(Why([Run(1)], one, Two(), pools: [full with { Set = false }]), CauseKind.Unknown, using2, counts: true);
+        // Runners with other labels are other runners.
+        Expect(Why([Run(1)], one, Use(2, Runner.SelfHosted, "self-hosted, gpu")), CauseKind.Unknown, offline, counts: true);
         // A full pool is held by the jobs that run now, not by those a reading of minutes ago still lists.
         Expect(Why([Run(1)], [.. one, Own(1, JobStatus.Running), Own(1, JobStatus.Running)], Two(), set: [(key, 2)], age: 600), CauseKind.PoolBusy,
             $"1 job needs a self-hosted runner. All 2 {Linux} runners are busy: 2 in this change.", counts: true, advisable: true);
         // The limits of GitHub's own runners say nothing about the user's.
-        Expect(Why([Run(1)], one, Use(5)), CauseKind.Unknown, "1 job needs a self-hosted runner. QueueCanary can't tell whether one is online.", counts: true);
+        Expect(Why([Run(1)], one, Use(5)), CauseKind.Unknown, offline, counts: true);
     }
 
     private static void Counting()
@@ -260,6 +295,76 @@ internal static class CauseFixtures
         Expect(Why([Run(1)], [late], Use(5), incident: new(false, "", "", Now - 900)), CauseKind.MacLimit, MacsFull, counts: true, advisable: true);
         // The input's jobs may hold other runs' jobs, and the same job twice.
         Expect(Why([Run(1)], [late, late, Task(9, JobStatus.Waiting), Task(1, JobStatus.Pending, project: Busy)], Use(5)), CauseKind.MacLimit, MacsFull, counts: true, advisable: true);
+    }
+
+    // Sentences that came from the glance as they were, and what they count.
+    private static void Wording()
+    {
+        Job wait = Task(1, JobStatus.Queued);
+        Job[] one = [Own(1, JobStatus.Queued)], linux = Use(4, Runner.Linux, "ubuntu-latest");
+        // What a job needs is named by its runner.
+        Expect(Why([Run(1)], [Task(1, JobStatus.Queued, 60, Runner.SelfHostedMac, "self-hosted, macOS")]), CauseKind.Unknown,
+            "1 job needs a self-hosted runner. QueueCanary can't tell whether one is online.", counts: true);
+        Expect(Why([Run(1)], [Task(1, JobStatus.Queued, 60, Runner.Unknown, "big-box")]), CauseKind.Unknown,
+            "1 job needs a runner labeled big-box. QueueCanary can't tell whether one is online.", counts: true);
+        Expect(Why([Run(1)], [Task(1, JobStatus.Queued, 60, Runner.Unknown, "")]), CauseKind.Unknown, "1 job needs a runner. QueueCanary can't tell whether one is online.", counts: true);
+        // GitHub's Linux and Windows runners share one limit, so their jobs share one line.
+        Expect(Why([Run(1)], [Task(1, JobStatus.Queued, 60, Runner.Linux, "ubuntu-latest"), Task(1, JobStatus.Queued, 60, Runner.Windows, "windows-latest")], Use(4)),
+            CauseKind.Starting, "2 jobs need a hosted runner. One looks free, so it should start soon.");
+
+        // Who holds the runners: the change itself, up to three by name, and the rest as a number.
+        Expect(Why([Run(1)], [wait, .. Enumerable.Range(0, 5).Select(_ => Task(1, JobStatus.Running))]), CauseKind.MacLimit,
+            "1 job needs a Mac. Its own jobs are using all 5.", counts: true, advisable: true);
+        Expect(Why([Run(1)], [wait], [.. Use(3), .. Use(1, run: 51), .. Use(1, run: 52)]), CauseKind.MacLimit,
+            "1 job needs a Mac. All 5 are busy: 3 in Busy #1093, 1 in Busy #1094 and 1 in Busy #1095.", counts: true, advisable: true);
+        Expect(Why([Run(1)], [wait], [.. Use(2), .. Use(1, run: 51), .. Use(1, run: 52), .. Use(1, run: 53)]), CauseKind.MacLimit,
+            "1 job needs a Mac. All 5 are busy: 2 in Busy #1093, 1 in Busy #1094 and 2 elsewhere.", counts: true, advisable: true);
+        Expect(Why([Run(1)], [.. one, Own(1, JobStatus.Running)]), CauseKind.Unknown,
+            "1 job needs a self-hosted runner. This change is using 1. QueueCanary can't tell how many there are.", counts: true);
+        Expect(Why([Run(1)], [.. one, Own(1, JobStatus.Running), Own(1, JobStatus.Running)], Use(1, Runner.SelfHosted, "Linux, self-hosted")), CauseKind.Unknown,
+            "1 job needs a self-hosted runner. This change and 1 more are using 3. QueueCanary can't tell how many there are.", counts: true);
+        // A run is told from a run of the same number in another repository, and a job that is listed twice runs once.
+        Expect(Why([Run(50)], [Task(50, JobStatus.Queued)], Use(5)), CauseKind.MacLimit, MacsFull, counts: true, advisable: true);
+        var three = Use(3);
+        Expect(Why([Run(1)], [wait], [.. three, three[0], three[1]]), CauseKind.Starting, "1 job needs a Mac. One looks free, so it should start soon.");
+
+        // A Mac job needs both limits known, and is counted against the Macs.
+        Expect(Why([Run(1)], [wait], Use(3), new(Me, 0, 20, true)), CauseKind.Unknown,
+            "1 job needs a Mac. QueueCanary doesn't know me's limits, so it can't tell what's in the way.", counts: true);
+        Expect(Why([Run(1)], [wait], [.. Use(3), .. linux], new(Me, 5, 20, false)), CauseKind.Unknown,
+            "1 job needs a Mac. At least 3 of 5 are busy. QueueCanary can't tell about the rest until every repository is checked.", counts: true);
+        Expect(Why([Run(1)], [Task(1, JobStatus.Queued, 60, Runner.Linux, "ubuntu-latest")], [.. Use(3), .. linux], new(Me, 5, 20, false)), CauseKind.Unknown,
+            "1 job needs a hosted runner. At least 7 of 20 are busy. QueueCanary can't tell about the rest until every repository is checked.", counts: true);
+        // A job that an earlier attempt of the run left behind is not the change's.
+        Expect(Why([Run(1, attempt: 2)], [Task(1, JobStatus.Queued, 700)], Use(5)), CauseKind.Nothing, "");
+    }
+
+    // Who holds a runner is looked up in one list for all rows. Looking through every change for every running job took about ten seconds for this reading, and the one list takes half a second.
+    private static void Large()
+    {
+        List<Workflow> runs = [];
+        List<Job> jobs = [];
+        for (int i = 1; i <= 12000; i++)
+        {
+            bool mine = i % 300 == 0;
+            string branch = Invariant($"b{i}");
+            runs.Add(new(i, 1, i, "CI", branch, "in_progress") { Origin = new("push", Invariant($"Title {i}"), Invariant($"c{i}"), "home", mine ? Me : "someone"), Created = Now - 900 });
+            jobs.Add(new(Invariant($"large{i}"), Home, "Tests", "CI", branch, i, 1, Runner.Mac, "macos-15", mine ? JobStatus.Queued : JobStatus.Running, Now - 700, RunId: i)
+                { QueuedAt = mine ? Now - 700 : null });
+        }
+        GlanceInput input = new([new(Home, [.. runs], Change.Group(Home, runs, jobs, Me), [.. jobs], true, Now - 5)], [new(Me, 5, 20, true)], PastWork.None) { Today = Now - 40000 };
+        // The shorter of the time that passed and the time the processor was used, and the best of three, so that a busy machine does not fail this.
+        double best = double.MaxValue;
+        for (int attempt = 0; attempt < 3 && best >= 2; attempt++)
+        {
+            var (clock, used) = (System.Diagnostics.Stopwatch.StartNew(), Environment.CpuUsage.TotalTime);
+            var seen = Glance.Build(input, Now);
+            best = Math.Min(best, Math.Min(clock.Elapsed.TotalSeconds, (Environment.CpuUsage.TotalTime - used).TotalSeconds));
+            var mine = seen.Rows.Where(r => r.Mine).ToArray();
+            Check(mine.Length == 40 && mine.All(r => r is { Cause: CauseKind.MacLimit, Reason: "1 job needs a Mac. All 5 are busy: 1 in Home (b1), 1 in Home (b10) and 11958 elsewhere." }) &&
+                seen.Rows.Count(r => r is { Mine: false, Section: GlanceSection.Running }) == 11960, $"40 changes wait for Macs that 11,960 others hold: {mine[0]}");
+        }
+        Check(best < 2, $"A glance of 12,000 changes takes under two seconds: {best:0.0}");
     }
 
     // The popover's rows carry the cause, and only a cause that counts turns the bird orange.
