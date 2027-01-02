@@ -43,6 +43,10 @@ public sealed partial class MonitorSession
     private int failures;
     // Hide background readings while the login is unverified, without discarding them.
     private string identityIssue = "";
+    // Whether a rate limit is behind the current issue: GitHub answered a read by asking to slow down,
+    // and the pause that follows holds back every read, whatever else failed beside it. The issue's text
+    // can't say: it also names repositories, and it outlives the readings it was made from.
+    private bool rateLimited;
     private readonly TimeProvider clock;
     private static int Seconds(TimeProvider clock) => checked((int)clock.GetUtcNow().ToUnixTimeSeconds());
     private int Now => Seconds(clock);
@@ -79,6 +83,7 @@ public sealed partial class MonitorSession
         storage = null;
         samples = [];
         identityIssue = "";
+        rateLimited = false;
         clearedAt = 0;
         ForgetAll();
         baselines.Clear();
@@ -217,6 +222,7 @@ public sealed partial class MonitorSession
             // Only poll repositories if the verified account has budget.
             if (Now < polling.WatchedUntil)
             {
+                rateLimited = true;
                 connection.Set(connection.Current with {
                     Refreshing = false, Issue = "Rate limited",
                     NextRetry = polling.WatchedUntil
@@ -270,6 +276,7 @@ public sealed partial class MonitorSession
             identityIssue = issue;
             MarkWatchedStale(issue);
         }
+        rateLimited = issue == "Rate limited";
         lastAttempt = Now;
         failures = Math.Min(failures + 1, 5);
         connection.Set(new(true, false, 0, issue, false, Math.Max(Now + (15 << failures), deadline), default));
@@ -308,6 +315,7 @@ public sealed partial class MonitorSession
         int retry = connection.Current.NextRetry;
         if (finished)
         {
+            rateLimited = errors.Any(s => s.Error == "Rate limited");
             lastAttempt = now;
             failures = errors.Length == 0 ? 0 : Math.Min(failures + 1, 5);
             retry = failures == 0 ? 0 : Math.Max(now + (15 << failures), polling.WatchedUntil);

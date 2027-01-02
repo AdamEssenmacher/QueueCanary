@@ -78,6 +78,7 @@ public sealed partial class MonitorSession
         // Keep the last view and its selection, but never bridge the sleep interval.
         nextScan = 0;
         string issue = AutomaticRefreshPaused ? connection.Current.Issue : "Reconnecting";
+        if (!AutomaticRefreshPaused) rateLimited = false;
         MarkWatchedStale(issue);
         foreach (var key in background.Keys.ToArray())
             background[key] = background[key].Select(s => s with { Error = issue }).ToArray();
