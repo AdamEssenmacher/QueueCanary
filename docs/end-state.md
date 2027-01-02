@@ -9,7 +9,7 @@ Contents: 0 Ground rules · 1 Contracts · 2 Shared logic · 3 Host seam · 4 Sc
 1. **CI.** A stacked pull request (base `claude/**`) runs only the Linux replay job. The macOS job runs for pull requests into `main` and for manual runs, because the Mac runners are the owner's own machines. For a stacked pull request the Mac smoke test is run locally and its result is stated in the pull request.
 2. **OAHU's all-hosts branch is named `hosts`**, not `all-hosts`. It exists and carries the Swift, Kotlin, Vala and Qt emitters in one tree. Where this file asks for one checkout per OAHU branch to run the emitters, one pinned checkout of `hosts` is preferred. The submodule `external/oahu` stays pinned where it is until pull request 37.
 3. **This file is committed as `docs/end-state.md`**, without the scratch path that section 6.3 named.
-4. **The free-up number is dropped** (owner's decision, 1 January 2027). No surface shows "One usually frees up in about Nm.". `GlanceFoot` has no `Line`, and section 1.4 is corrected to say so. Sections 2.3.2 and 5.1 still describe the hint for causes 8 and 9; pull request `causes` removes it there and from the code.
+4. **The free-up number is dropped** (owner's decision, 1 January 2027). No surface shows "One usually frees up in about Nm.". `GlanceFoot` has no `Line`, causes 8 and 9 have no hint, and pull request `causes` removed `Frees` from the code. "~Nm left" for a running change stays.
 
 ---
 
@@ -691,7 +691,7 @@ Tests, `WordsFixtures`, `PASS words`: `Span` at 0, 59, 60, 3599, 3600, 3660, 863
 
 #### 2.3.2 `Causes` (Core, `causes`)
 
-Replaces `Glance.Builder.Explain`, `Held` and `Frees` with one typed result. **The glance's existing sentences do not change**; the existing fixtures prove it. `Causes` adds the kind, and sentences only for cases today's glance has none for.
+Replaces `Glance.Builder.Explain`, `Held` and `Frees` with one typed result. **The glance's existing sentences do not change, with one exception: the free-up number ("One usually frees up in about Nm.") is removed everywhere** (owner's decision of 1 January 2027, see the note at the top). `Frees` is deleted, rows 8 and 9 have no hint, and the fixture that expected that hint now expects none; every other existing fixture proves the rest. `Causes` adds the kind, and sentences only for cases today's glance has none for.
 
 ```csharp
 public sealed record Incident(bool Active, string Text, string Url, int Since);
@@ -718,8 +718,8 @@ Order of evaluation; the first that applies wins. "Oldest" is the change's oldes
 | 5 | `Concurrency` | A job or run is `Pending` | "Held by a concurrency group until an earlier run finishes." | "" |
 | 6 | `Stuck` | A run is `queued` or `requested`, has no jobs, and is older than `StuckAfter` | "No jobs were created after {Span}." | "Cancel it and start it again on GitHub." |
 | 7 | `Starting` | Today's "One looks free, so it should start soon." case | Today's text | "" |
-| 8 | `MacLimit` | Today's case where the owner's Macs are all in use | Today's text ("… using all 5.", "All 5 are busy: …") | Today's `Frees` text |
-| 9 | `HostedLimit` | Today's case where the owner's hosted runners are all in use | Today's text | Today's `Frees` text |
+| 8 | `MacLimit` | Today's case where the owner's Macs are all in use | Today's text ("… using all 5.", "All 5 are busy: …") | "" |
+| 9 | `HostedLimit` | Today's case where the owner's hosted runners are all in use | Today's text | "" |
 | 10 | `PoolBusy` | Oldest is self-hosted, its pool (2.3.5) has a limit **the user set**, and the pool is at it | "{need} All {n} {pool title} runners are busy: {holders}." (`need` as today) | "" |
 | 11 | `Incident` | `Incident.Active`, oldest exists, and none of 2 to 10 | "GitHub reports a problem with Actions." | "Waits may be longer than usual." |
 | 12 | `Unknown` | Otherwise | Today's text for each remaining case (unknown limits, incomplete readings, self-hosted with no set limit: "… QueueCanary can't tell how many there are."), else "Can't tell what it is waiting for." | "" |
@@ -729,6 +729,18 @@ A pool whose size is only the most ever seen is never called full: an elastic th
 `Counts` (may this wait turn the bird orange and raise a long-wait alert?) is true only for rows 8, 9, 10 and 12, and only when the oldest waiting thing is a queued job in a repository that is fresh and watched, exactly today's rule in `Glance.Describe`. A run with no jobs, an unchecked repository and rows 2 to 7 never count. `Counts` is also false when `Incident.Active` and the oldest job was queued at or after `Incident.Since`. `Advisable` is true for 8, 9 and 10.
 
 Tests, `CauseFixtures`, `PASS causes`: one case per row; precedence pairs (approval beats limit; timer beats person; pending beats limit; limit beats incident; incident beats unknown); a fork pull request with `action_required` with and without push permission (the viewer's own fork pull request upstream is `Person`); a wait timer before and after it ends; a stuck run exactly at and one second under `StuckAfter`, never counting; a self-hosted job with a set limit, with only a seen size, and with neither; an unwatched or stale repository never counts; the incident rule for a job queued before and after `Since`; every existing `GlanceFixtures` and `GlanceRandom` case unchanged.
+
+As built (`causes`):
+
+- `Reason` has one line for each thing the change waits for, joined by line breaks in the glance's order: a line for each kind of runner its queued jobs need, the oldest job's first, then approval, an earlier run, and runs GitHub has not started. `Kind`, `Hint`, `Counts` and `Advisable` follow the first row that applies. Rows 7 to 12 are judged on the oldest queued job.
+- Rows 4 and 5 keep the glance's sentences, "Needs approval." and "Waiting for an earlier run.", not the wording in the table. The glance fixtures that must not change hold them, and `docs/design.md` states them.
+- `CauseInput` has one member beyond the signature: `Offset`, the seconds to add to UTC, which `Words.Clock` needs for the end of a wait timer. `Runs` are the runs that decide the change (`Change.Deciding`). `Jobs` may hold other jobs, which are passed over. `Approval.Run` is the run's key of 1.1. `Past` is not read: it fed the free-up time.
+- Row 2 asks for a review on "{environment}" of the held run, the first by name when there are several. Row 3 names the timer that ends first. A run that is held before it has jobs is found by its key too.
+- Row 6 applies from exactly `StuckAfter` seconds, to a first attempt with a known creation time and no jobs at all. A re-run keeps its first attempt's time, so it is never called stuck. A run that is not stuck yet, and a job that is only requested, keep "GitHub hasn't put this in line for a runner yet." (row 12). A run in a status QueueCanary has no sentence for says "Can't tell what it is waiting for."
+- Row 10 takes "at its limit" from `Pool.Running` and names the holders from the readings that are current, with counts as rows 8 and 9 do: "All 2 linux, self-hosted runners are busy: 2 in OAHU #1093."
+- Row 11's sentence stands in, once, for each runner line that could not say what is in the way. Lines that name a limit stay.
+- A repository that couldn't be checked gives "This repository couldn't be checked, so this may have changed.", no hint, and never counts. Rows 2 to 5 keep their kind from the last reading; anything else is `Unknown`.
+- In the glance: `GlanceRow` has `Cause`. `GlanceInput` has `Runners` (pools), `Incident`, `Approvals`, `CanPush` and `Offset`; nothing sets them yet. One behaviour changed: a change with an approval hold, a pending job or a stuck run no longer turns the bird orange when another of its jobs has queued for long, because rows 2 to 6 come first and never count.
 
 `glance-needs-you` then gives `Glance.Build` its new outputs, with cases in `GlanceFixtures`: rows whose cause is `You` go to section `NeedsYou`; the bird follows the order of 1.3; `Bird.Count`; `Bird.Stale` when the newest good reading is older than three check intervals. With no `Approval` and no `action_required` run in the input, every existing fixture and the demo are unchanged.
 
@@ -1446,7 +1458,7 @@ Acceptance for `all-hosts`, checked by PR 37: the four emitters accept the eight
 | 6 | `claude/budget-and-blindspots` | Compute the request budget, the blindspot list and the diagnostic report. | `Core/RequestBudget.cs`, `Core/Blindspots.cs`, `Core/DiagnosticRules.cs` | `PASS request budget`, `PASS blindspots and diagnostics` | 5 |
 | 7 | `claude/gh-lookup` | Find the GitHub CLI on `PATH` and on Windows. | `GitHub/CliLookup.cs`, `GitHub/GitHubCli.cs` | `PASS cli lookup` (fake file system; Unix and Windows forms) | 6 |
 | 8 | `claude/pools` | Group runners into pools by label with set limits and seen sizes. | `Core/Pools.cs` | `PASS pools` | 7 |
-| 9 | `claude/causes` | Replace the glance's wait explanation with typed causes. | `Core/Causes.cs`, `Core/Glance.cs` | `PASS causes`; all glance fixtures unchanged | 8 |
+| 9 | `claude/causes` | Replace the glance's wait explanation with typed causes. | `Core/Causes.cs`, `Core/Glance.cs`, `tests/…/GlanceFixtures.cs` (the one free-up case), `docs/design.md` and `docs/end-state.md` (drop the free-up sentence where either still shows it) | `PASS causes`; all glance fixtures unchanged except the free-up case, which expects no hint | 8 |
 | 10 | `claude/glance-needs-you` | Give the glance its Needs you section, the bird's new order, count and stale flag. | `Core/Glance.cs`, `tests/…/GlanceFixtures.cs` | New cases in the glance fixtures' PASS line; the demo and every existing case unchanged | 9 |
 | 11 | `claude/alerts-rules` | Decide which notices to send: per change, grouped, never twice. | `Core/Alerts.cs`, `App/SavedChanges.cs` and `App/UsageStore.cs` (`notice_marks`) | `PASS alerts` | 10 |
 | 12 | `claude/failure-memory` | Judge a failure as repeating, flaky or first from stored outcomes. | `Core/FailureMemory.cs`, `Core/Activity.cs` (`Job.Step`), `App/SavedChanges.cs` and `App/UsageStore.cs` (`job_outcomes`) | `PASS failure memory`, with the store round trip and retention | 11 |

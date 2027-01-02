@@ -65,7 +65,7 @@ The menu bar icon stays quiet unless the user might want to act.
 **Details**
 
 - "Longer than usual" means longer than 9 in 10 recent waits for that kind of runner, and at least 5 minutes. Until there are 20 recorded waits, the threshold is 10 minutes.
-- Only queued jobs count toward that wait. Jobs held for approval or behind another run aren't short of a runner, so they never turn the bird orange or send a long-wait alert.
+- Only queued jobs count toward that wait. Jobs held for approval or behind another run aren't short of a runner, so they never turn the bird orange or send a long-wait alert. A change with such a hold doesn't either while another of its jobs is queued: the row shows both reasons.
 - Failures within 5 minutes of each other become one notification, such as "3 changes failed". Clicking it opens the popover with those changes first.
 - Red beats orange. The popover shows both.
 - Opening the popover counts as seeing every failure it lists, including one that arrives while it is open. The failed change stays in the list.
@@ -112,7 +112,6 @@ WAITING
   Fix snapshot listener leak                    8m
   Peerless #212 · 8 jobs done
     1 job needs a Mac. OAHU #1093 is using all 5.
-    One usually frees up in about 6m.
     [Open on GitHub]  [Cancel OAHU run…]
 
 FAILED
@@ -132,7 +131,8 @@ Macs  # # # # #  Full                7 of 20 total
 - A change is under Waiting when none of its jobs is running, or when a job has been queued for longer than usual. Otherwise it is under Running.
 - Rows count the jobs that are done and never give a total. GitHub creates some jobs only after others finish, so a total would grow. The count is left out when some jobs weren't loaded.
 - The folded line holds the user's changes that passed or were cancelled today, and other people's changes. Someone else's change gets its own row only while it holds a runner the user is waiting for.
-- A job held for approval says "Needs approval". A job held behind another run says "Waiting for an earlier run". Both appear under Waiting without a runner explanation or time estimate.
+- A job held for approval says "Needs approval". A job held behind another run says "Waiting for an earlier run". Both appear under Waiting without a runner explanation or time estimate. A run that has been queued for ten minutes without getting any jobs says "No jobs were created after 11m" and suggests cancelling it and starting it again.
+- The app doesn't guess when a runner will free up. A week of real readings showed that guess was within two minutes less than half the time.
 - A failed job appears on its row immediately, even while the rest of the change is running.
 - Time estimates come from at least five past runs of the same workflow for the same event. Re-runs, runs that are already late and workflows with too little history show none.
 - "Probably" means some of the jobs holding the runners were last seen over 165 seconds ago. "Can't tell" means coverage is incomplete, the owner's limits are unknown or a runner looks free.

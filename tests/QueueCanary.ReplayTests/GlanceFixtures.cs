@@ -250,7 +250,8 @@ internal static class GlanceFixtures
             "Show someone else's change only when it holds the runners");
 
         var past = new PastWork([], Enumerable.Range(0, 5).Select(i => (Busy, Run(i + 100, result: "success"), new[] { Task(1, JobStatus.Completed, 601, result: "success", project: Busy) })));
-        Check(Why([wait], [.. Use(4), .. Use(1, seconds: 250)], past: past).Hint == "One usually frees up in about 6m.", "The next Mac to finish");
+        Check(Why([wait], [.. Use(4), .. Use(1, seconds: 250)], past: past) is { Hint: "", Reason: "1 job needs a Mac. OAHU #1093 is using all 5." },
+            "Say who holds the Macs, and don't guess when one frees up");
         Check(Why([wait], Use(5, seconds: 900), past: past).Hint == "" && Why([wait], Use(5)).Hint == "" && Why([wait], Use(5), age: 600, past: past).Hint == "",
             "No guess when jobs run long, history is short or readings are old");
     }
