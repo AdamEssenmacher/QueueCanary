@@ -1,5 +1,3 @@
-using QueueCanary.Core;
-
 namespace QueueCanary.App;
 
 // Small values that more than one contract carries. "Nothing" is an empty string, zero or a member that says so.
