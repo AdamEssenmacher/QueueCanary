@@ -126,6 +126,12 @@ internal static class JobTableFixtures
             Same(Keys(Build(up, shuffled)), expected, $"Column {column} ascending from a shuffled copy");
             Same(Keys(Build(down, shuffled)), Keys(Build(down)), $"Column {column} descending from a shuffled copy");
         }
+        // No time is less than none: a start after now ties with a start now, and the key decides.
+        TableJob[] early = [Row("n2", A, "Ahead", JobStatus.Queued, Runner.Linux, "", Now + 100), Row("n1", A, "Due", JobStatus.Queued, Runner.Linux, "", Now)];
+        Same(Keys(Build(Picked("column/time"), early)), "n1 n2", "A start after now counts as no time");
+        // A stale repository that was never read has no time to stop at, so its clock runs: 900 seconds, not 0.
+        TableJob[] unread = [Row("s1", A, "Old", JobStatus.Queued, Runner.Linux, "", 100) with { Stale = true }, Row("s2", A, "New", JobStatus.Queued, Runner.Linux, "", 500)];
+        Same(Keys(Build(Picked("column/time"), unread)), "s2 s1", "A stale repository never read keeps its clock");
     }
 
     private static void Picking()
@@ -136,6 +142,9 @@ internal static class JobTableFixtures
                 $"Pick status {status} and leave the change");
         Check(JobTable.Pick(change, $"repository/{Owner}/a") == change with { Scope = RepositoryScope.One, Repository = $"{Owner}/a", Change = "" },
             "Pick a repository");
+        Check(JobTable.Pick(change, "repository/*") == change with { Change = "" }
+            && JobTable.Pick(change, "repository/@others") == change with { Scope = RepositoryScope.Others, Change = "" },
+            "All repositories and the others leave the change too");
         var one = Picked($"repository/{Owner}/a");
         Check(JobTable.Pick(one, "repository/@others") == JobTable.Start with { Scope = RepositoryScope.Others }, "Pick the others");
         Check(JobTable.Pick(one, "repository/*") == JobTable.Start, "Pick all repositories");
@@ -156,9 +165,13 @@ internal static class JobTableFixtures
             Check(JobTable.Pick(change, unknown) == change, $"Unknown key \"{unknown}\" changes nothing");
 
         // Every key the table offers is one Pick takes, and a facet's count is what picking it shows.
-        foreach (var start in new[] { JobTable.Start, Picked("status/queued", "runner/mac"), Picked($"repository/{Owner}/b") with { Text = "i" } })
+        // Picking one leaves a change, so with a change open a facet counts the jobs of every change and none is chosen.
+        foreach (var start in new[] { JobTable.Start, Picked("status/queued", "runner/mac"), Picked($"repository/{Owner}/b") with { Text = "i" },
+            JobTable.Start with { Change = Login.Id }, Picked("status/queued", $"repository/{Owner}/b") with { Change = Docs.Id },
+            Picked("repository/@others") with { Change = Login.Id }, Picked($"repository/{Owner}/zzz") with { Change = Login.Id } })
         {
             var offered = Build(start);
+            Check(offered.Statuses.Concat(offered.Repositories).Count(f => f.Chosen) == (start.Change.Length > 0 ? 0 : 2), "Chosen facets");
             foreach (var facet in offered.Statuses.Concat(offered.Repositories))
             {
                 var next = Build(JobTable.Pick(start, facet.Key));
@@ -188,6 +201,8 @@ internal static class JobTableFixtures
         Check(JobTable.Resolve("b", known) == b && JobTable.Resolve("B", known) == b, "A bare name");
         Check(JobTable.Resolve($"{Owner}/b", known) == b && JobTable.Resolve("FIXTURE-OWNER/B", known) == b, "owner/name, in the known casing");
         Check(JobTable.Resolve("tools", known).Repository == "other/tools", "A bare name under another owner");
+        Check(JobTable.Resolve("a", ["them/a", $"{Owner}/a"]).Repository == "them/a" && JobTable.Resolve("A", [$"{Owner}/a", "them/a"]).Repository == $"{Owner}/a",
+            "A bare name opens the first key with that name, so the caller lists watched repositories first");
         Check(JobTable.Resolve("a", []) == JobTable.Start, "Nothing known");
     }
 
@@ -223,6 +238,14 @@ internal static class JobTableFixtures
         Same(Facets(gamma.Repositories), $"repository/*=All repositories:7, repository/{Owner}/a=Alpha:3, repository/{Owner}/b=Beta:2, "
             + $"repository/{Owner}/c=Gamma:1* (Last seen 3m ago), repository/@others=Other repositories:2", "An unwatched repository, chosen");
         Check(gamma is { Title: "Gamma", Note: "Last seen 3m ago", Counts: "1 requested" }, "A stale repository's note");
+        // Only a stale repository says when it was last seen, and only when it was read at all.
+        foreach (var known in new[] { Jobs[6] with { Stale = false }, Jobs[6] with { Observed = 0 } })
+            Check(Build(gamma.Query, [known]) is { Note: "", Rows.Length: 1 } seen && seen.Repositories.All(f => f.Note.Length == 0),
+                $"No \"Last seen\" when stale is {known.Stale} and the reading was at {known.Observed}");
+        var shout = Build(JobTable.Start with { Scope = RepositoryScope.One, Repository = "FIXTURE-OWNER/B" });
+        Same(Facets(shout.Repositories), $"repository/*=All repositories:7, repository/{Owner}/a=Alpha:3, repository/{Owner}/b=Beta:2*, "
+            + "repository/@others=Other repositories:2", "The chosen repository is found ignoring case");
+        Same(shout.Title, "Beta", "Its title too");
         var gone = Build(Picked($"repository/{Owner}/zzz"));
         Check(gone.Repositories.Single(f => f.Chosen) == new TableFacet($"repository/{Owner}/zzz", "zzz", 0, true, "")
             && gone is { Title: "zzz", Counts: "No jobs", Empty: "No jobs match.", CanReset: true, Note: "" }, "A repository with no jobs left stays chosen");
@@ -237,6 +260,14 @@ internal static class JobTableFixtures
         Check(Build(JobTable.Start with { Change = Login.Id }) is { Title: "Fix the login page", Counts: "1 running · 1 queued", CanReset: true },
             "A change in the title");
         Check(Build(JobTable.Start with { Change = "gone" }) is { Title: "Change", Empty: "No jobs match." }, "A change with no jobs loaded");
+        // A change comes before a repository, a repository or the others before a status.
+        Same(Build(Picked($"repository/{Owner}/b") with { Change = Login.Id }).Title, "Fix the login page", "Title of a change with a repository");
+        Same(Build(Picked($"repository/{Owner}/b", "status/waiting")).Title, "Beta", "Title of a repository with a status");
+        Same(Build(Picked("repository/@others", "status/requested")).Title, "Other repositories", "Title of the others with a status");
+        // With a change open the facets are those of no change, and none is chosen.
+        var open = Build(JobTable.Start with { Change = Login.Id });
+        Same(Facets(open.Statuses), Facets(start.Statuses).Replace(":7*", ":7"), "Status facets with a change open");
+        Same(Facets(open.Repositories), Facets(start.Repositories).Replace(":7*", ":7"), "Repository facets with a change open");
 
         var nothing = Build(JobTable.Start, []);
         Check(nothing is { Empty: "Nothing is running or waiting.", Counts: "No jobs", CanReset: false, Title: "All jobs" }
@@ -245,32 +276,49 @@ internal static class JobTableFixtures
         foreach (var filter in new[] { Picked("status/all"), Picked("runner/mac"), Picked("repository/@others"), JobTable.Start with { Text = "zzz" } })
             Check(Build(filter, []) is { Empty: "No jobs match.", CanReset: true }, "Each filter can be reset");
         Check(Build(JobTable.Start with { Text = "zzz" }) is { Empty: "No jobs match.", Counts: "No jobs" }, "Nothing matches");
+        Check(Build(JobTable.Start with { Text = "   " }, []) is { Empty: "Nothing is running or waiting.", CanReset: false }, "Spaces alone are no search");
     }
 
     private static void WaitingRuns()
     {
         Workflow Run(long id, string status, string source, int created) => new(id, 2, 40, "Nightly docs", "main", status)
             { Created = created, Origin = new("workflow_dispatch", "Nightly docs", "abc", source, "someone") };
-        // By its source, by the change that lists it (the source is a fork), in a repository with no jobs, and nowhere.
-        Workflow[] waiting = [Run(77, "queued", $"{Owner}/A", 300), Run(11, "in_progress", "fork/a", 990), Run(90, "requested", $"{Owner}/new", 10),
-            Run(91, "queued", "", 10), Run(92, "queued", "no-slash", 10)];
-        var all = Build(JobTable.Start, waiting: waiting);
-        Same(Keys(all), $"q2 q1 {Owner}/a/77 w1 p1 {Owner}/new/90 o1 r1 {Owner}/a/11 x1", "Runs with no jobs are rows among the jobs");
+        // Build places a bare run only by the change that lists it. A run's source is no guide: for a fork's pull request it is the fork.
+        Workflow[] bare = [Run(11, "in_progress", "fork/a", 990), Run(50, "queued", "contributor/a", 10), Run(51, "queued", $"{Owner}/a", 10),
+            Run(52, "queued", "them/u", 10), Run(53, "queued", "", 10)];
+        var placed = Build(JobTable.Start, waiting: bare);
+        Same(Keys(placed), $"q2 q1 w1 p1 o1 r1 {Owner}/a/11 x1", "Only the run that a change lists is placed");
+        Same(Facets(placed.Repositories), $"repository/*=All repositories:8*, repository/{Owner}/a=Alpha:4, repository/{Owner}/b=Beta:2, "
+            + "repository/@others=Other repositories:2", "A run's source adds no repository");
+        Check(Build(JobTable.Start, [], bare) is { Rows.Length: 0, Empty: "Nothing is running or waiting." }, "No job, so no change places a run");
+
+        // The caller knows each run's repository and makes the row: watched, new, unwatched and stale, and one Build also places.
+        Repository fresh = new("new", Owner, "New"), theirs = new("u", "them", "U", false);
+        TableJob[] made = [JobTable.Row(Run(77, "queued", "contributor/a", 300), A, null, true, false, 0), JobTable.Row(Run(90, "requested", "", 10), fresh, null, true, false, 0),
+            JobTable.Row(Run(91, "pending", "them/u", 20), theirs, null, false, true, 820), JobTable.Row(bare[0], A, Login, true, false, 0)];
+        var all = Build(JobTable.Start, [.. Jobs, .. made], bare);
+        Same(Keys(all), $"q2 q1 {Owner}/a/77 w1 them/u/91 p1 {Owner}/new/90 o1 r1 {Owner}/a/11 x1", "Runs with no jobs are rows among the jobs");
         var runs = all.Rows.Where(JobTable.IsWorkflow).ToArray();
-        Check(runs.Length == 3 && all.Rows.Count(r => !JobTable.IsWorkflow(r)) == 7, "Only those rows are workflow rows");
-        Check(runs[0] is { Watched: true, Change: null, Job: { Name: "Nightly docs", Workflow: "Nightly docs", Status: JobStatus.Queued, Since: 300, RunId: 77, Run: 40, Attempt: 2 } }
-            && runs[0].Job.Project == A, "A run placed by its source takes that repository");
-        Check(runs[1].Job.Project.Id == "new" && runs[1] is { Watched: true, Stale: false, Job.Status: JobStatus.Requested }, "A run in a repository with no jobs");
-        Check(runs[2].Change == Login && runs[2].Job.Project == A && runs[2].Job.Status == JobStatus.Running, "A run placed by its change");
+        Check(runs.Length == 4 && all.Rows.Count(r => !JobTable.IsWorkflow(r)) == 7 && made.All(JobTable.IsWorkflow), "Only those rows are workflow rows");
+        Check(runs[0] is { Watched: true, Stale: false, Change: null, Job: { Name: "Nightly docs", Workflow: "Nightly docs", Status: JobStatus.Queued, Since: 300,
+            RunId: 77, Run: 40, Attempt: 2, Runner: Runner.Unknown, Labels: "", Branch: "main" } } && runs[0].Job.Project == A, "A run's row is in the repository given");
+        Check(runs[1] is { Watched: false, Stale: true, Observed: 820, Job: { Status: JobStatus.Pending, RawStatus: "pending" } } && runs[1].Job.Project == theirs,
+            "A pending run is held by a concurrency group, and its row says what is known of its repository");
+        Check(runs[2].Job.Project == fresh && runs[2].Job.Status == JobStatus.Requested, "A run in a repository with no jobs");
+        Check(runs[3].Change == Login && runs[3].Job.Project == A && runs[3].Job.Status == JobStatus.Running, "A run given both ways is one row");
         Same(all.Counts, "1 running · 2 queued · 1 pending · 1 waiting · 1 requested · 1 other", "Counts leave workflow rows out");
         Check(all.Statuses.Single(f => f.Key == "status/queued").Count == 3 && all.Repositories.Single(f => f.Title == "Alpha").Count == 5
-            && all.Repositories.Single(f => f.Key == $"repository/{Owner}/new").Count == 1, "Facets count them, as picking one shows them");
-        Same(Keys(Build(JobTable.Start with { Change = Login.Id }, waiting: waiting)), $"q1 r1 {Owner}/a/11", "A change's run with no jobs");
-        Same(Keys(Build(Picked("runner/hosted"), waiting: waiting)), "q2 q1 w1 r1", "A run has no runner yet");
-        Same(Keys(Build(JobTable.Start with { Text = "nightly docs" }, waiting: waiting)), $"{Owner}/a/77 {Owner}/new/90 {Owner}/a/11", "Search finds a run by name");
-        var stale = Build(JobTable.Start, waiting: [Run(95, "waiting", $"{Owner}/c", 400)]).Rows.Single(JobTable.IsWorkflow);
-        Check(stale is { Watched: false, Stale: true, Observed: 820, Job.Status: JobStatus.Waiting }, "A run shares what is known of its repository");
-        Check(Build(JobTable.Start, [], [Run(96, "odd", $"{Owner}/a", 0)]) is { Counts: "No jobs", Empty: "", Rows: [{ Job.Status: JobStatus.Other }] },
+            && all.Repositories.Single(f => f.Key == $"repository/{Owner}/new").Count == 1 && all.Repositories[^1] is { Key: "repository/@others", Count: 3 },
+            "Facets count them, as picking one shows them");
+        Same(Keys(Build(Picked("repository/@others"), [.. Jobs, .. made])), "them/u/91 o1 x1", "An unwatched repository's run is among the others");
+        Same(Keys(Build(JobTable.Start with { Change = Login.Id }, waiting: bare)), $"q1 r1 {Owner}/a/11", "A change's run with no jobs");
+        Same(Keys(Build(Picked("runner/hosted"), [.. Jobs, .. made])), "q2 q1 w1 r1", "A run has no runner yet");
+        Same(Keys(Build(JobTable.Start with { Text = "nightly docs" }, [.. Jobs, .. made])), $"{Owner}/a/77 them/u/91 {Owner}/new/90 {Owner}/a/11", "Search finds a run by name");
+        var nightly = new Change($"{Owner}/c/push/main/def", C, "Nightly", "main", 0, true, ChangeStatus.Waiting, true, 0, 0, [95]);
+        var stale = Build(JobTable.Start, [Jobs[6] with { Change = nightly }], [Run(95, "pending", "fork/c", 400)]).Rows.Single(JobTable.IsWorkflow);
+        Check(stale is { Watched: false, Stale: true, Observed: 820, Job.Status: JobStatus.Pending } && stale.Change == nightly && stale.Job.Project == C,
+            "A run placed by its change shares what is known of that repository");
+        Check(Build(JobTable.Start, [JobTable.Row(Run(96, "odd", "", 0), A, null, true, false, 0)]) is { Counts: "No jobs", Empty: "", Rows: [{ Job.Status: JobStatus.Other }] },
             "Only a run: a row, and no jobs to count");
     }
 
@@ -311,6 +359,7 @@ internal static class JobTableFixtures
 
     // The four checks of `ActivityScope.checkSelection` in Dashboard.swift, with the same cases. A saved place is now
     // resolved against repository keys (owner/name) alone, so what depended on a repository being watched is checked on rows.
+    // One case is turned round: in Swift the others were the owner's unwatched repositories only, and 2.3.9 counts every owner's.
     private static void Selection()
     {
         static Repository Project(string id, bool watched, string login = Owner) => new(id, login, id, watched);
